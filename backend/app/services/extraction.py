@@ -34,10 +34,19 @@ class _TextExtractor(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.parts: list[str] = []
+        self._ignored_depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() in {"script", "style", "noscript"}:
+            self._ignored_depth += 1
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() in {"script", "style", "noscript"} and self._ignored_depth:
+            self._ignored_depth -= 1
 
     def handle_data(self, data: str) -> None:
         text = data.strip()
-        if text:
+        if text and not self._ignored_depth:
             self.parts.append(text)
 
 
@@ -159,6 +168,15 @@ def extract_document(
         logger.debug(
             "Read text document (page=1, characters=%d)", len(text)
         )
+        if progress_callback:
+            progress_callback(1, 1)
+        return [PageText(page=1, text=text)]
+
+    if suffix in {".htm", ".html"}:
+        parser = _TextExtractor()
+        parser.feed(path.read_text(encoding="utf-8", errors="replace"))
+        text = "\n".join(parser.parts)
+        logger.debug("Extracted HTML text (page=1, characters=%d)", len(text))
         if progress_callback:
             progress_callback(1, 1)
         return [PageText(page=1, text=text)]

@@ -1,0 +1,870 @@
+{
+  "description": "Representative end-to-end query checks for indexed Itihasa corpus. The database snapshot has 648 indexed documents and 1 failed document; these cases cover the loaded Mahabharata, Ramayana, Puranas, Veda, Upanishad, Buddhist, Jaina, Saiva, Vaisnava, and poetry collections.",
+  "api": "http://127.0.0.1:8000/api/query",
+  "queries": [
+    {
+      "id": "gita-2-47-en",
+      "question": "According to Bhagavad Gita 2.47, what is a person's right regarding action and its fruits?",
+      "answer_language": "English",
+      "expected_title_contains": [
+        "MBh06"
+      ]
+    },
+    {
+      "id": "gita-2-47-hi",
+      "question": "भगवद्गीता 2.47 के अनुसार मनुष्य का अधिकार किस पर है और कर्मफल के प्रति उसका क्या दृष्टिकोण होना चाहिए?",
+      "answer_language": "Hindi",
+      "expected_title_contains": [
+        "MBh06"
+      ]
+    },
+    {
+      "id": "gita-2-47-mr",
+      "question": "भगवद्गीतेतील २.४७ व्या श्लोकात कर्म आणि फळ यांविषयी काय सांगितले आहे?",
+      "answer_language": "Marathi",
+      "expected_title_contains": [
+        "MBh06",
+        "bhagvg",
+        "bhg4c"
+      ]
+    },
+    {
+      "id": "gita-2-47-sa-devanagari",
+      "question": "कर्मण्येवाधिकारस्ते मा फलेषु कदाचन इति श्लोके किं शिक्ष्यते?",
+      "answer_language": "Sanskrit",
+      "expected_title_contains": [
+        "MBh06",
+        "bhg4c"
+      ]
+    },
+    {
+      "id": "ramayana-ayodhya-en",
+      "question": "In the Ramayana Ayodhyakanda, why does Rama agree to go to the forest?",
+      "answer_language": "English",
+      "expected_title_contains": [
+        "ram_02",
+        "ram2-3"
+      ]
+    },
+    {
+      "id": "ramayana-ayodhya-sa",
+      "question": "रामः वनवासं किमर्थं स्वीकरोति?",
+      "answer_language": "English",
+      "expected_title_contains": [
+        "ram_02",
+        "ram2-3"
+      ]
+    },
+    {
+      "id": "ramayana-hanuman-sita",
+      "question": "In the Ramayana Sundarakanda, how does Hanuman find Sita in Lanka?",
+      "answer_language": "English",
+      "expected_title_contains": [
+        "ram_05"
+      ]
+    },
+    {
+      "id": "mahabharata-dice-game",
+      "question": "In the Mahabharata Sabhaparvan, what happens to Yudhishthira during the dice game?",
+      "answer_language": "English",
+      "expected_title_contains": [
+        "MBh02"
+      ]
+    },
+    {
+      "id": "bhagavata-govardhana",
+      "question": "According to the Bhagavata Purana, why does Krishna lift Govardhana hill?",
+      "answer_language": "English",
+      "expected_title_contains": [
+        "bhp_10",
+        "bhp1-12"
+      ]
+    },
+    {
+      "id": "brahma-purana-creation",
+      "question": "What account of creation is given in the Brahma Purana?",
+      "answer_language": "English",
+      "expected_title_contains": [
+        "brahmp"
+      ]
+    },
+    {
+      "id": "harivamsa-krishna",
+      "question": "What does the Harivamsa recount about Krishna's lineage and family?",
+      "answer_language": "English",
+      "expected_title_contains": [
+        "hv_"
+      ]
+    },
+    {
+      "id": "katha-upanishad-nachiketas",
+      "question": "In the Katha Upanishad, what does Nachiketas ask Yama about the self and death?",
+      "answer_language": "English",
+      "expected_title_contains": [
+        "kathop"
+      ]
+    },
+    {
+      "id": "isha-upanishad-self",
+      "question": "What does the Isha Upanishad teach about seeing the self in all beings?",
+      "answer_language": "English",
+      "expected_title_contains": [
+        "isup"
+      ]
+    },
+    {
+      "id": "chandogya-upanishad-tat-tvam-asi",
+      "question": "What is the teaching 'tat tvam asi' in the Chandogya Upanishad?",
+      "answer_language": "English",
+      "expected_title_contains": [
+        "chup"
+      ]
+    },
+    {
+      "id": "brihadaranyaka-maitreyi",
+      "question": "What does Yajnavalkya tell Maitreyi about wealth and immortality in the Brihadaranyaka Upanishad?",
+      "answer_language": "English",
+      "expected_title_contains": [
+        "brup"
+      ]
+    },
+    {
+      "id": "rigveda-nasadiya",
+      "question": "What questions about the origin of the universe are raised in Rigveda 10.129, the Nasadiya Sukta?",
+      "answer_language": "English",
+      "expected_title_contains": [
+        "rv_hn10"
+      ]
+    },
+    {
+      "id": "samaveda-hymns",
+      "question": "What role do the sung verses of the Samaveda have in ritual worship?",
+      "answer_language": "English",
+      "expected_title_contains": [
+        "samaved"
+      ]
+    },
+    {
+      "id": "atharvaveda-healing",
+      "question": "What healing and protection themes occur in the Atharvaveda Samhita?",
+      "answer_language": "English",
+      "expected_title_contains": [
+        "avs___u",
+        "avpray",
+        "avpari"
+      ]
+    },
+    {
+      "id": "kaushika-sutra-ritual",
+      "question": "What ritual procedures are described in the Kausikasutra?",
+      "answer_language": "English",
+      "expected_title_contains": [
+        "kaussu"
+      ]
+    },
+    {
+      "id": "gopatha-brahmana",
+      "question": "What does the Gopatha Brahmana say about Vedic ritual and the Brahman priest?",
+      "answer_language": "English",
+      "expected_title_contains": [
+        "gopbra"
+      ]
+    },
+    {
+      "id": "buddhist-abhisamayalamkara",
+      "question": "How does the Abhisamayalamkara describe the stages of the bodhisattva path?",
+      "answer_language": "English",
+      "expected_title_contains": [
+        "abhisamu"
+      ]
+    },
+    {
+      "id": "buddhist-kosambakavastu",
+      "question": "What dispute is recounted in the Kosambakavastu of the Vinayavastu?",
+      "answer_language": "English",
+      "expected_title_contains": [
+        "vinv09"
+      ]
+    },
+    {
+      "id": "buddhist-nagaropama",
+      "question": "What teaching is presented in the Nagaropamasutra?",
+      "answer_language": "English",
+      "expected_title_contains": [
+        "nagsu"
+      ]
+    },
+    {
+      "id": "jaina-vasudharadharani",
+      "question": "What is the Vasudharadharani and how is it used in the Jain tradition?",
+      "answer_language": "English",
+      "expected_title_contains": [
+        "vadhdhj"
+      ]
+    },
+    {
+      "id": "saiva-shivamahimna",
+      "question": "What qualities of Shiva are praised in the Shivamahimna Stotra?",
+      "answer_language": "English",
+      "expected_title_contains": [
+        "sivmst"
+      ]
+    },
+    {
+      "id": "poetry-kavyadarsa",
+      "question": "According to Dandin's Kavyadarsa, what qualities make poetry effective?",
+      "answer_language": "English",
+      "expected_title_contains": [
+        "dkavy"
+      ]
+    }
+  ],
+  "results": [
+    {
+      "id": "gita-2-47-en",
+      "outcome": "PASS",
+      "http_status": 200,
+      "seconds": 16.25,
+      "expected_source_found": true,
+      "citation_titles": [
+        "MBh06"
+      ],
+      "used_chunks": 1,
+      "answer_excerpt": "The provided historical evidence is insufficient to verify the answer regarding Bhagavad Gita 2.47 and a person's right regarding action and its fruits, as the text only provides the Sanskrit verse without an English translation.",
+      "expected_title_contains": [
+        "MBh06"
+      ]
+    },
+    {
+      "id": "gita-2-47-hi",
+      "outcome": "PASS",
+      "http_status": 200,
+      "seconds": 15.47,
+      "expected_source_found": true,
+      "citation_titles": [
+        "MBh06"
+      ],
+      "used_chunks": 1,
+      "answer_excerpt": "भगवद्गीता 2.47 के अनुसार मनुष्य का अधिकार केवल कर्म करने पर है, और उसके फल में कभी भी नहीं होना चाहिए।",
+      "expected_title_contains": [
+        "MBh06"
+      ]
+    },
+    {
+      "id": "gita-2-47-mr",
+      "outcome": "PASS",
+      "http_status": 200,
+      "seconds": 46.64,
+      "expected_source_found": true,
+      "citation_titles": [
+        "bhagvg_u",
+        "bhg4c__u"
+      ],
+      "used_chunks": 2,
+      "answer_excerpt": "भगवद्गीतेच्या २.४७ व्या श्लोकात ('कर्मण्येवाधिकारस्ते मा फलेषु कदाचन...') कर्म आणि फळ यांविषयी असे सांगितले आहे की, तुमचे केवळ कर्मावरच अधिकार आहे, फळांवर कधीही नाही. तुम्ही कर्मफळाचे हेतू होऊ नका (फळाच्या इच्छेने कर्म करू नका) आणि तुमचे कर्म न करण्याकडेही (अकर्मण्या) कधीही आसक्ती नसावी.",
+      "expected_title_contains": [
+        "MBh06",
+        "bhagvg",
+        "bhg4c"
+      ]
+    },
+    {
+      "id": "gita-2-47-sa-devanagari",
+      "outcome": "PASS",
+      "http_status": 200,
+      "seconds": 65.68,
+      "expected_source_found": true,
+      "citation_titles": [
+        "bhg4c__u",
+        "bhg4c__u"
+      ],
+      "used_chunks": 2,
+      "answer_excerpt": "अस्मिन् श्लोके शिक्ष्यते यत् तव केवलं कर्मणि एव अधिकारः अस्ति, कदाचन अपि फलेषु अधिकारः मा भूत्। कर्मफलस्य हेतुः मा भवतु, तथा च अकर्मणि (कर्मणः करणे) ते सङ्गः मा अस्तु।",
+      "expected_title_contains": [
+        "MBh06",
+        "bhg4c"
+      ]
+    },
+    {
+      "id": "ramayana-ayodhya-en",
+      "outcome": "NO_CITATIONS",
+      "http_status": 200,
+      "seconds": 68.59,
+      "expected_source_found": false,
+      "citation_titles": [],
+      "used_chunks": 0,
+      "answer_excerpt": "The provided historical evidence does not contain the specific reasons or explanation for why Rama agrees to go to the forest; therefore, the answer cannot be verified.",
+      "expected_title_contains": [
+        "ram_02",
+        "ram2-3"
+      ]
+    },
+    {
+      "id": "ramayana-ayodhya-sa",
+      "outcome": "PASS",
+      "http_status": 200,
+      "seconds": 63.03,
+      "expected_source_found": true,
+      "citation_titles": [
+        "ram_02_u",
+        "ram_02su"
+      ],
+      "used_chunks": 2,
+      "answer_excerpt": "Rama accepts the exile because he states that he cannot transgress the command of his father, having been urged by Kaikeyi at his father's bidding, and considers fulfilling his father's word to be the highest dharma.",
+      "expected_title_contains": [
+        "ram_02",
+        "ram2-3"
+      ]
+    },
+    {
+      "id": "ramayana-hanuman-sita",
+      "outcome": "WRONG_SOURCE",
+      "http_status": 200,
+      "seconds": 66.42,
+      "expected_source_found": false,
+      "citation_titles": [
+        "ram_1-7u"
+      ],
+      "used_chunks": 1,
+      "answer_excerpt": "The provided historical evidence does not contain details about how Hanuman finds Sita in Lanka; it only mentions that he leaped one hundred yojanas, harassed the city of Lanka and Ravana's inner apartment, and that Sita was eventually seen, conversed with, and reassured by him.",
+      "expected_title_contains": [
+        "ram_05"
+      ]
+    },
+    {
+      "id": "mahabharata-dice-game",
+      "outcome": "NO_CITATIONS",
+      "http_status": 200,
+      "seconds": 24.46,
+      "expected_source_found": false,
+      "citation_titles": [],
+      "used_chunks": 0,
+      "answer_excerpt": "The provided historical evidence is insufficient to verify what happens to Yudhishthira during the dice game in the Mahabharata Sabhaparvan.",
+      "expected_title_contains": [
+        "MBh02"
+      ]
+    },
+    {
+      "id": "bhagavata-govardhana",
+      "outcome": "NO_CITATIONS",
+      "http_status": 200,
+      "seconds": 78.38,
+      "expected_source_found": false,
+      "citation_titles": [],
+      "used_chunks": 0,
+      "answer_excerpt": "The answer cannot be verified.",
+      "expected_title_contains": [
+        "bhp_10",
+        "bhp1-12"
+      ]
+    },
+    {
+      "id": "brahma-purana-creation",
+      "outcome": "NO_CITATIONS",
+      "http_status": 200,
+      "seconds": 70.76,
+      "expected_source_found": false,
+      "citation_titles": [],
+      "used_chunks": 0,
+      "answer_excerpt": "The provided historical evidence is insufficient to give an account of creation from the Brahma Purana.",
+      "expected_title_contains": [
+        "brahmp"
+      ]
+    },
+    {
+      "id": "harivamsa-krishna",
+      "outcome": "NO_CITATIONS",
+      "http_status": 200,
+      "seconds": 83.25,
+      "expected_source_found": false,
+      "citation_titles": [],
+      "used_chunks": 0,
+      "answer_excerpt": "The provided historical evidence is insufficient to verify what the Harivamsa recounts about Krishna's lineage and family.",
+      "expected_title_contains": [
+        "hv_"
+      ]
+    },
+    {
+      "id": "katha-upanishad-nachiketas",
+      "outcome": "PASS",
+      "http_status": 200,
+      "seconds": 78.38,
+      "expected_source_found": true,
+      "citation_titles": [
+        "kathop_u"
+      ],
+      "used_chunks": 1,
+      "answer_excerpt": "Nachiketas asks Yama about what there is regarding the great hereafter, noting that this is the subject about which people have doubt (vicikitsanti).",
+      "expected_title_contains": [
+        "kathop"
+      ]
+    },
+    {
+      "id": "isha-upanishad-self",
+      "outcome": "NO_CITATIONS",
+      "http_status": 200,
+      "seconds": 81.68,
+      "expected_source_found": false,
+      "citation_titles": [],
+      "used_chunks": 0,
+      "answer_excerpt": "The provided historical evidence is insufficient to answer what the Isha Upanishad teaches about seeing the self in all beings, as the text of the Isha Upanishad provided in the sources cuts off before detailing those verses.",
+      "expected_title_contains": [
+        "isup"
+      ]
+    },
+    {
+      "id": "chandogya-upanishad-tat-tvam-asi",
+      "outcome": "NO_CITATIONS",
+      "http_status": 200,
+      "seconds": 67.51,
+      "expected_source_found": false,
+      "citation_titles": [],
+      "used_chunks": 0,
+      "answer_excerpt": "The provided historical evidence is insufficient to explain the teaching 'tat tvam asi' in the Chandogya Upanishad.",
+      "expected_title_contains": [
+        "chup"
+      ]
+    },
+    {
+      "id": "brihadaranyaka-maitreyi",
+      "outcome": "HTTP_ERROR",
+      "http_status": 500,
+      "seconds": 68.28,
+      "error": "Internal Server Error",
+      "expected_title_contains": [
+        "brup"
+      ]
+    },
+    {
+      "id": "rigveda-nasadiya",
+      "outcome": "HTTP_ERROR",
+      "http_status": 500,
+      "seconds": 30.67,
+      "error": "Internal Server Error",
+      "expected_title_contains": [
+        "rv_10"
+      ]
+    },
+    {
+      "id": "samaveda-hymns",
+      "outcome": "HTTP_ERROR",
+      "http_status": 502,
+      "seconds": 60.09,
+      "error": "{\"detail\":\"Gemini answer generation failed\"}",
+      "expected_title_contains": [
+        "samaved"
+      ]
+    },
+    {
+      "id": "atharvaveda-healing",
+      "outcome": "HTTP_ERROR",
+      "http_status": 502,
+      "seconds": 50.42,
+      "error": "{\"detail\":\"Gemini answer generation failed\"}",
+      "expected_title_contains": [
+        "avs___u",
+        "avpray",
+        "avpari"
+      ]
+    },
+    {
+      "id": "kaushika-sutra-ritual",
+      "outcome": "HTTP_ERROR",
+      "http_status": 502,
+      "seconds": 45.58,
+      "error": "{\"detail\":\"Gemini answer generation failed\"}",
+      "expected_title_contains": [
+        "kaussu"
+      ]
+    }
+  ],
+  "last_test": {
+    "date": "2026-12-02",
+    "frontend_url": "http://127.0.0.1:3000",
+    "frontend_http_status": 200,
+    "backend_health_status": "ok",
+    "dense_vectors": 316568,
+    "sparse_docs": 316568,
+    "indexed_documents": 648,
+    "failed_documents": 1,
+    "live_queries_attempted": 19,
+    "note": "Gemini returned repeated 503 UNAVAILABLE responses. After 19 live queries, the remaining queries were deferred. Retry handling was fixed after cases 15-16, which had returned HTTP 500; subsequent persistent Gemini failures returned controlled HTTP 502.",
+    "alternate_model_probe": "gemini-3.1-flash-lite also returned 503 UNAVAILABLE",
+    "deferred_query_ids": [
+      "gopatha-brahmana",
+      "buddhist-abhisamayalamkara",
+      "buddhist-kosambakavastu",
+      "buddhist-nagaropama",
+      "jaina-vasudharadharani",
+      "saiva-shivamahimna",
+      "poetry-kavyadarsa"
+    ],
+    "latest_rerun_date": "2026-12-02",
+    "latest_rerun_total": 26,
+    "latest_rerun_outcomes": {
+      "PASS": 12,
+      "NO_CITATIONS": 13,
+      "WRONG_SOURCE": 1
+    },
+    "latest_rerun_http_errors": 0,
+    "latest_rerun_note": "All 26 API requests returned HTTP 200 after the Gemini key update; remaining failures are missing or unexpected citations."
+  },
+  "rerun_results": [
+    {
+      "id": "gita-2-47-en",
+      "expected_title_contains": [
+        "MBh06"
+      ],
+      "http_status": 200,
+      "citation_titles": [
+        "MBh06"
+      ],
+      "expected_source_found": true,
+      "outcome": "PASS",
+      "answer_excerpt": "According to Bhagavad Gita 2.47 (06024047a), a person has a right only to action, never to its fruits.",
+      "seconds": 65.98
+    },
+    {
+      "id": "gita-2-47-hi",
+      "expected_title_contains": [
+        "MBh06"
+      ],
+      "http_status": 200,
+      "citation_titles": [
+        "MBh06"
+      ],
+      "expected_source_found": true,
+      "outcome": "PASS",
+      "answer_excerpt": "भगवद्गीता के अनुसार मनुष्य का अधिकार केवल कर्म करने पर है, और फलों में कभी भी नहीं होना चाहिए।",
+      "seconds": 15.47
+    },
+    {
+      "id": "gita-2-47-mr",
+      "expected_title_contains": [
+        "MBh06",
+        "bhagvg",
+        "bhg4c"
+      ],
+      "http_status": 200,
+      "citation_titles": [
+        "bhg4c__u",
+        "bhg4c__u",
+        "bhg4c__u"
+      ],
+      "expected_source_found": true,
+      "outcome": "PASS",
+      "answer_excerpt": "भगवद्गीतेच्या २.४७ व्या श्लोकानुसार (कर्मण्येववाधिकारस्ते मा फलेषु कदाचन | मा कर्म-फला-हेतुर् भूः मा ते सङ्गोऽस्त्वकर्मणि ||), तुमचे केवळ कर्मावरच अधिकार आहे, कधीही फळांवर नाही. तुम्ही कर्माच्या फळाचे कारण होऊ नका आणि कर्म न करण्याकडेही तुमची आसक्ती नसावी.",
+      "seconds": 54.86
+    },
+    {
+      "id": "gita-2-47-sa-devanagari",
+      "expected_title_contains": [
+        "MBh06",
+        "bhg4c"
+      ],
+      "http_status": 200,
+      "citation_titles": [],
+      "expected_source_found": false,
+      "outcome": "NO_CITATIONS",
+      "answer_excerpt": "ऐतिहासिकप्रमाणेषु 'कर्मण्येवाधिकारस्ते मा फलेषु कदाचन' इत्यस्य श्लोकस्य साक्षात् उल्लेखः न लभ्यते, अतः उत्तरं सत्यापयितुं न शक्यते।",
+      "seconds": 65.44
+    },
+    {
+      "id": "ramayana-ayodhya-en",
+      "expected_title_contains": [
+        "ram_02",
+        "ram2-3"
+      ],
+      "http_status": 200,
+      "citation_titles": [],
+      "expected_source_found": false,
+      "outcome": "NO_CITATIONS",
+      "answer_excerpt": "The provided historical evidence does not contain the specific reasons why Rama agrees to go to the forest in the Ayodhyakanda of the Ramayana; therefore, the answer cannot be verified.",
+      "seconds": 69.89
+    },
+    {
+      "id": "ramayana-ayodhya-sa",
+      "expected_title_contains": [
+        "ram_02",
+        "ram2-3"
+      ],
+      "http_status": 200,
+      "citation_titles": [
+        "ram_02_u",
+        "ram_02au",
+        "ram_02su"
+      ],
+      "expected_source_found": true,
+      "outcome": "PASS",
+      "answer_excerpt": "Rama accepts going to the forest because he states he cannot transgress his father's command and was urged by Kaikeyi at his father's word.",
+      "seconds": 59.53
+    },
+    {
+      "id": "ramayana-hanuman-sita",
+      "expected_title_contains": [
+        "ram_05"
+      ],
+      "http_status": 200,
+      "citation_titles": [
+        "ram_1-7u",
+        "ram_07_u"
+      ],
+      "expected_source_found": false,
+      "outcome": "WRONG_SOURCE",
+      "answer_excerpt": "The provided text mentions that Hanuman leaped one hundred yojanas, assaulted the city of Lanka and Ravana's inner apartments, and saw, conversed with, and reassured Sita (dṛṣṭvā saṃbhāṣitā cāpi sītā viśvāsitā tathā). However, the exact detailed steps of how he found her are not fully elaborated in these specific chunks beyond stating that he saw and spoke to her after leaping to Lanka and entering the city.",
+      "seconds": 69.06
+    },
+    {
+      "id": "mahabharata-dice-game",
+      "expected_title_contains": [
+        "MBh02"
+      ],
+      "http_status": 200,
+      "citation_titles": [],
+      "expected_source_found": false,
+      "outcome": "NO_CITATIONS",
+      "answer_excerpt": "The provided historical evidence does not contain sufficient information to verify what happens to Yudhishthira during the dice game in the Mahabharata Sabhaparvan.",
+      "seconds": 22.48
+    },
+    {
+      "id": "bhagavata-govardhana",
+      "expected_title_contains": [
+        "bhp_10",
+        "bhp1-12"
+      ],
+      "http_status": 200,
+      "citation_titles": [],
+      "expected_source_found": false,
+      "outcome": "NO_CITATIONS",
+      "answer_excerpt": "The provided historical evidence cannot be verified to explain why Krishna lifts Govardhana hill according to the Bhagavata Purana.",
+      "seconds": 68.42
+    },
+    {
+      "id": "brahma-purana-creation",
+      "expected_title_contains": [
+        "brahmp"
+      ],
+      "http_status": 200,
+      "citation_titles": [],
+      "expected_source_found": false,
+      "outcome": "NO_CITATIONS",
+      "answer_excerpt": "The provided historical evidence is insufficient to verify what specific account of creation is given in the Brahma Purana, as the retrieved passages only contain index references to terms like Brahma and creation (\"sṛṣṭi\") in the text without detailing the narrative of creation itself.",
+      "seconds": 67.0
+    },
+    {
+      "id": "harivamsa-krishna",
+      "expected_title_contains": [
+        "hv_"
+      ],
+      "http_status": 200,
+      "citation_titles": [],
+      "expected_source_found": false,
+      "outcome": "NO_CITATIONS",
+      "answer_excerpt": "The provided historical evidence is insufficient to verify what the Harivamsa recounts about Krishna's lineage and family.",
+      "seconds": 76.25
+    },
+    {
+      "id": "katha-upanishad-nachiketas",
+      "expected_title_contains": [
+        "kathop"
+      ],
+      "http_status": 200,
+      "citation_titles": [
+        "kathop_u"
+      ],
+      "expected_source_found": true,
+      "outcome": "PASS",
+      "answer_excerpt": "Nachiketas asks Yama about what there is regarding the great hereafter, noting that people have doubt about it (\"yasminn idaṃ vicikitsanti mṛtyo yat sāmparāye mahati brūhi nas tat\"), referring to the profound secret (gūḍha).",
+      "seconds": 78.25
+    },
+    {
+      "id": "isha-upanishad-self",
+      "expected_title_contains": [
+        "isup"
+      ],
+      "http_status": 200,
+      "citation_titles": [],
+      "expected_source_found": false,
+      "outcome": "NO_CITATIONS",
+      "answer_excerpt": "The provided historical evidence is insufficient to verify what the Isha Upanishad teaches about seeing the self in all beings.",
+      "seconds": 75.16
+    },
+    {
+      "id": "chandogya-upanishad-tat-tvam-asi",
+      "expected_title_contains": [
+        "chup"
+      ],
+      "http_status": 200,
+      "citation_titles": [],
+      "expected_source_found": false,
+      "outcome": "NO_CITATIONS",
+      "answer_excerpt": "The provided historical evidence is insufficient to verify the teaching 'tat tvam asi' in the Chandogya Upanishad.",
+      "seconds": 73.27
+    },
+    {
+      "id": "brihadaranyaka-maitreyi",
+      "expected_title_contains": [
+        "brup"
+      ],
+      "http_status": 200,
+      "citation_titles": [
+        "sb_14_u",
+        "sb_14_u",
+        "brup___u"
+      ],
+      "expected_source_found": true,
+      "outcome": "PASS",
+      "answer_excerpt": "When Yajnavalkya tells Maitreyi that he is going to leave his current station and make a settlement between her and Katyayani, Maitreyi asks whether her life would be immortal if the entire earth filled with wealth belonged to her. Yajnavalkya replies \"no,\" explaining that her life would be like that of people who are rich and equipped with comforts, but there is no hope of immortality through wealth.",
+      "seconds": 74.39
+    },
+    {
+      "id": "rigveda-nasadiya",
+      "expected_title_contains": [
+        "rv_hn10"
+      ],
+      "http_status": 200,
+      "citation_titles": [
+        "rv_hn10u"
+      ],
+      "expected_source_found": true,
+      "outcome": "PASS",
+      "answer_excerpt": "Rigveda 10.129 (the Nasadiya Sukta) raises questions about who truly knows, who can declare here, whence this creation (visṛṣṭiḥ) was produced, and whence it came into being. It also questions whether this creation was sustained/established or not.",
+      "seconds": 75.0
+    },
+    {
+      "id": "samaveda-hymns",
+      "expected_title_contains": [
+        "samaved"
+      ],
+      "http_status": 200,
+      "citation_titles": [],
+      "expected_source_found": false,
+      "outcome": "NO_CITATIONS",
+      "answer_excerpt": "The answer cannot be verified.",
+      "seconds": 78.91
+    },
+    {
+      "id": "atharvaveda-healing",
+      "expected_title_contains": [
+        "avs___u",
+        "avpray",
+        "avpari"
+      ],
+      "http_status": 200,
+      "citation_titles": [],
+      "expected_source_found": false,
+      "outcome": "NO_CITATIONS",
+      "answer_excerpt": "The provided historical evidence does not contain information about the healing and protection themes occurring in the Atharvaveda Samhita.",
+      "seconds": 75.2
+    },
+    {
+      "id": "kaushika-sutra-ritual",
+      "expected_title_contains": [
+        "kaussu"
+      ],
+      "http_status": 200,
+      "citation_titles": [
+        "kaussu_u"
+      ],
+      "expected_source_found": true,
+      "outcome": "PASS",
+      "answer_excerpt": "The Kausikasutra describes ritual procedures related to intelligence generation (medhājananāni), which include binding the tongues of parrots, starlings, and wagtails, feeding them, placing and pouring items such as udumbara, palāśa, and jujube (karkandhū), making offerings, eating, giving alms to the teacher, addressing a sleeping person's ear, whispering while approaching, offering mixed grains (dhānāḥ) with butter and sesame, placing a dark-colored staff in front of the fire and a black antel",
+      "seconds": 80.05
+    },
+    {
+      "id": "gopatha-brahmana",
+      "expected_title_contains": [
+        "gopbra"
+      ],
+      "http_status": 200,
+      "citation_titles": [],
+      "expected_source_found": false,
+      "outcome": "NO_CITATIONS",
+      "answer_excerpt": "The provided historical evidence is insufficient to answer what the Gopatha Brahmana says about Vedic ritual and the Brahman priest.",
+      "seconds": 78.48
+    },
+    {
+      "id": "buddhist-abhisamayalamkara",
+      "expected_title_contains": [
+        "abhisamu"
+      ],
+      "http_status": 200,
+      "citation_titles": [],
+      "expected_source_found": false,
+      "outcome": "NO_CITATIONS",
+      "answer_excerpt": "The answer cannot be verified.",
+      "seconds": 70.28
+    },
+    {
+      "id": "buddhist-kosambakavastu",
+      "expected_title_contains": [
+        "vinv09"
+      ],
+      "http_status": 200,
+      "citation_titles": [
+        "vinv09_u"
+      ],
+      "expected_source_found": true,
+      "outcome": "PASS",
+      "answer_excerpt": "The provided historical evidence mentions the *Kosambakavastu* of the *Vinayavastvagama* of the Mūlasarvāstivādin, but it does not contain details describing the specific dispute recounted within it.",
+      "seconds": 82.25
+    },
+    {
+      "id": "buddhist-nagaropama",
+      "expected_title_contains": [
+        "nagsu"
+      ],
+      "http_status": 200,
+      "citation_titles": [
+        "nagsu_tu"
+      ],
+      "expected_source_found": true,
+      "outcome": "PASS",
+      "answer_excerpt": "The Nagaropamasutra states that the discourse is connected with meaning and the Dharma, and leads to higher knowledge (abhijñā), enlightenment (saṃbodhi), and nirvāṇa.",
+      "seconds": 78.56
+    },
+    {
+      "id": "jaina-vasudharadharani",
+      "expected_title_contains": [
+        "vadhdhj"
+      ],
+      "http_status": 200,
+      "citation_titles": [
+        "vadhdhju"
+      ],
+      "expected_source_found": true,
+      "outcome": "PASS",
+      "answer_excerpt": "The Vasudharadharani (also known as the Vasudharadharanisutra) is identified as a Buddhist work that is in use among the Jainas of Gujerat. The provided historical evidence does not contain details explaining how it is used in the Jain tradition beyond this fact.",
+      "seconds": 80.73
+    },
+    {
+      "id": "saiva-shivamahimna",
+      "expected_title_contains": [
+        "sivmst"
+      ],
+      "http_status": 200,
+      "citation_titles": [],
+      "expected_source_found": false,
+      "outcome": "NO_CITATIONS",
+      "answer_excerpt": "The provided historical evidence is insufficient to answer the question about the qualities of Shiva praised in the Shivamahimna Stotra.",
+      "seconds": 86.8
+    },
+    {
+      "id": "poetry-kavyadarsa",
+      "expected_title_contains": [
+        "dkavy"
+      ],
+      "http_status": 200,
+      "citation_titles": [
+        "dkavy12u"
+      ],
+      "expected_source_found": true,
+      "outcome": "PASS",
+      "answer_excerpt": "According to Dandin's Kavyadarsa, the causes or elements that contribute to the wealth of poetry (kāvyasaṃpad) are innate genius (naisargikī pratibhā), extensive and pure learning (bahunirmalaṃ śrutam), and constant, earnest application or effort (amandaḥ abhiyogaḥ). Additionally, ornaments (alaṃkāra) are defined as the qualities that enhance the beauty of poetry (kāvyaśobhākāra dharmān).",
+      "seconds": 79.52
+    }
+  ],
+  "rerun_started": "2026-12-02",
+  "rerun_completed": 26,
+  "rerun_complete": true
+}

@@ -2,7 +2,7 @@ import unittest
 import pickle
 import tempfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 from sqlalchemy import inspect, text
@@ -15,9 +15,10 @@ from app.models import Chunk, Document
 from app.schemas import QueryRequest
 from app.services.chunking import _token_length, chunk_pages
 from app.services.extraction import PageText
-from app.services.indexes import _tokens, reciprocal_rank_fusion
+from app.services.indexes import _tokens, devanagari_to_iast, reciprocal_rank_fusion
 from app.services import indexes
 from app.services.llm import GeneratedAnswer
+from app.services import llm
 from app.services import retrieval, reranking
 
 
@@ -83,6 +84,17 @@ class StructuralChunkingTests(unittest.TestCase):
         self.assertIn("ṛgveda", tokens)
         self.assertIn("नमः", tokens)
         self.assertIn("देवनागरी", tokens)
+
+    def test_sparse_tokens_fold_and_stem_latin_sanskrit_variants(self):
+        source_tokens = _tokens("r\u0101masya vanasya karma\u1e47yev\u0101dhik\u0101ras")
+        query_tokens = _tokens("rama vanam karmanyevadhikara")
+
+        self.assertIn("ram", source_tokens)
+        self.assertIn("van", source_tokens)
+        self.assertIn("karmanyevadhikar", source_tokens)
+        self.assertTrue(set(query_tokens) & set(source_tokens))
+        self.assertIn("ram", _tokens("rāma"))
+        self.assertNotIn("ram", _tokens("rāmāyaṇa"))
 
     def test_rrf_keeps_unique_candidates_in_fused_order(self):
         fused = reciprocal_rank_fusion([[10, 11], [11, 12]], top_k=3)
@@ -152,6 +164,9 @@ class RerankingTests(unittest.TestCase):
                 session.commit()
 
                 with (
+                    patch.object(
+                        retrieval, "rewrite_query_for_sanskrit", return_value=None
+                    ),
                     patch.object(
                         retrieval,
                         "search_dense",
@@ -236,6 +251,9 @@ class RerankingTests(unittest.TestCase):
 
                 with (
                     patch.object(
+                        retrieval, "rewrite_query_for_sanskrit", return_value=None
+                    ),
+                    patch.object(
                         retrieval,
                         "search_dense",
                         return_value=[chunk_id],
@@ -284,6 +302,263 @@ class RerankingTests(unittest.TestCase):
             engine.dispose()
 
 
+class CrossLanguageRetrievalTests(unittest.TestCase):
+    def test_sanskrit_rewrite_retrieves_source_and_answer_keeps_user_language(self):
+        engine = _memory_engine()
+        question = "भगवद्गीता 2.47 में कर्म और फल के बारे में क्या कहा गया है?"
+        sanskrit_query = "karmaṇyevādhikāras te mā phaleṣu kadācana 06024047a"
+        try:
+            with Session(engine) as session:
+                session.add_all(
+                    [
+                        Document(
+                            id="gita",
+                            title="Bhagavad Gita source",
+                            filename="MBh06.txt",
+                            file_type=".txt",
+                            language="unknown",
+                        ),
+                        Document(
+                            id="unrelated",
+                            title="Unrelated Sanskrit source",
+                            filename="other.txt",
+                            file_type=".txt",
+                            language="unknown",
+                        ),
+                    ]
+                )
+                session.add_all(
+                    [
+                        Chunk(
+                            id=1,
+                            document_id="gita",
+                            chunk_index=0,
+                            text="06024047a कर्मण्येवाधिकारस्ते मा फलेषु कदाचन",
+                            page_start=1,
+                            page_end=1,
+                            language="unknown",
+                        ),
+                        Chunk(
+                            id=2,
+                            document_id="unrelated",
+                            chunk_index=0,
+                            text="unrelated Sanskrit evidence",
+                            page_start=1,
+                            page_end=1,
+                            language="unknown",
+                        ),
+                    ]
+                )
+                session.commit()
+
+                def search(query, top_k, allowed_ids=None):
+                    return [2] if query == question else [1]
+
+                with (
+                    patch.object(retrieval, "_detect_language", return_value="hi"),
+                    patch.object(
+                        retrieval,
+                        "rewrite_query_for_sanskrit",
+                        return_value=sanskrit_query,
+                    ) as rewrite,
+                    patch.object(retrieval, "search_dense", side_effect=search) as dense,
+                    patch.object(retrieval, "search_sparse", side_effect=search) as sparse,
+                    patch.object(
+                        retrieval,
+                        "rerank",
+                        side_effect=lambda query, chunks, top_k: [(1, 0.9)],
+                    ) as rerank_mock,
+                    patch.object(
+                        retrieval,
+                        "generate_answer",
+                        return_value=GeneratedAnswer(
+                            answer="कर्मण्येवाधिकारस्ते",
+                            cited_chunk_ids=[1],
+                        ),
+                    ) as generate,
+                ):
+                    response = retrieval.answer_query(session, question, "Hindi")
+
+                rewrite.assert_called_once_with(question, "Hindi")
+                self.assertEqual(
+                    [call.args[0] for call in dense.call_args_list],
+                    [question, sanskrit_query],
+                )
+                self.assertEqual(
+                    [call.args[0] for call in sparse.call_args_list],
+                    [question, sanskrit_query],
+                )
+                self.assertEqual(
+                    [call.args[0] for call in rerank_mock.call_args_list],
+                    [question, sanskrit_query],
+                )
+                self.assertEqual(generate.call_args.args[:2], (question, "Hindi"))
+                self.assertEqual(response.used_chunk_ids, [1])
+                self.assertEqual(response.citations[0].title, "Bhagavad Gita source")
+        finally:
+            engine.dispose()
+
+    def test_english_hindi_and_marathi_queries_use_the_source_query(self):
+        engine = _memory_engine()
+        cases = [
+            ("en", "English"),
+            ("hi", "Hindi"),
+            ("mr", "Marathi"),
+        ]
+        questions = {f"question-{code}": (code, language) for code, language in cases}
+        try:
+            with Session(engine) as session:
+                session.add(
+                    Document(
+                        id="source",
+                        title="Sanskrit source",
+                        filename="source.txt",
+                        file_type=".txt",
+                        language="unknown",
+                    )
+                )
+                session.add_all(
+                    [
+                        Chunk(
+                            id=1,
+                            document_id="source",
+                            chunk_index=0,
+                            text="Sanskrit source passage",
+                            page_start=1,
+                            page_end=1,
+                            language="unknown",
+                        ),
+                        Chunk(
+                            id=2,
+                            document_id="source",
+                            chunk_index=1,
+                            text="Unrelated source passage",
+                            page_start=2,
+                            page_end=2,
+                            language="unknown",
+                        ),
+                    ]
+                )
+                session.commit()
+
+                def search(query, top_k, allowed_ids=None):
+                    return [2] if query in questions else [1]
+
+                with (
+                    patch.object(
+                        retrieval,
+                        "_detect_language",
+                        side_effect=lambda question: questions[question][0],
+                    ),
+                    patch.object(
+                        retrieval,
+                        "rewrite_query_for_sanskrit",
+                        side_effect=lambda question, language: f"IAST {language}",
+                    ) as rewrite,
+                    patch.object(retrieval, "search_dense", side_effect=search),
+                    patch.object(retrieval, "search_sparse", side_effect=search),
+                    patch.object(
+                        retrieval,
+                        "rerank",
+                        side_effect=lambda query, chunks, top_k: [(1, 0.9)],
+                    ) as rerank_mock,
+                    patch.object(
+                        retrieval,
+                        "generate_answer",
+                        return_value=GeneratedAnswer(
+                            answer="Grounded answer",
+                            cited_chunk_ids=[1],
+                        ),
+                    ) as generate,
+                ):
+                    for question, (_, answer_language) in questions.items():
+                        retrieval.answer_query(session, question, answer_language)
+
+                self.assertEqual(rewrite.call_count, 3)
+                self.assertEqual(
+                    [call.args[0] for call in rerank_mock.call_args_list],
+                    [
+                        "question-en",
+                        "IAST English",
+                        "question-hi",
+                        "IAST Hindi",
+                        "question-mr",
+                        "IAST Marathi",
+                    ],
+                )
+                self.assertEqual(
+                    [call.args[:2] for call in generate.call_args_list],
+                    [
+                        ("question-en", "English"),
+                        ("question-hi", "Hindi"),
+                        ("question-mr", "Marathi"),
+                    ],
+                )
+        finally:
+            engine.dispose()
+
+
+class SanskritQueryRewriteTests(unittest.TestCase):
+    def test_rewrite_uses_gemini_json_and_validates_query(self):
+        response = Mock(text='{"queries":["Hanumān Sītā", "Laṅkā Sundarakāṇḍa"]}')
+        client = Mock()
+        client.models.generate_content.return_value = response
+        with (
+            patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"}),
+            patch.object(llm.genai, "Client", return_value=client),
+        ):
+            query = llm.rewrite_query_for_sanskrit(
+                "What does Hanuman do in Lanka?", "English"
+            )
+
+        self.assertEqual(query, ["Hanumān Sītā", "Laṅkā Sundarakāṇḍa"])
+        call = client.models.generate_content.call_args
+        self.assertEqual(call.kwargs["model"], config.GEMINI_MODEL)
+        self.assertIn("Input language: English", call.kwargs["contents"])
+        self.assertEqual(call.kwargs["config"].response_mime_type, "application/json")
+        self.assertIn(
+            "Translate the topic,", call.kwargs["config"].system_instruction
+        )
+        self.assertIn(
+            "pitur niyogam", call.kwargs["config"].system_instruction
+        )
+
+    def test_transient_gemini_overload_is_retried(self):
+        class TemporaryOverload(Exception):
+            code = 503
+
+        response = object()
+        client = Mock()
+        client.models.generate_content.side_effect = [TemporaryOverload(), response]
+        with patch.object(llm.time, "sleep") as sleep:
+            result = llm._generate_content_with_retry(
+                client,
+                model=config.GEMINI_MODEL,
+                contents="query rewrite",
+                config=None,
+            )
+
+        self.assertIs(result, response)
+        self.assertEqual(client.models.generate_content.call_count, 2)
+        sleep.assert_called_once_with(1.0)
+
+    def test_answer_generation_wraps_persistent_gemini_overload(self):
+        class PersistentOverload(Exception):
+            code = 503
+
+        client = Mock()
+        client.models.generate_content.side_effect = PersistentOverload()
+        with (
+            patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"}),
+            patch.object(llm.genai, "Client", return_value=client),
+            patch.object(llm.time, "sleep"),
+            self.assertRaisesRegex(RuntimeError, "Gemini answer generation failed"),
+        ):
+            llm.generate_answer("Question", "English", "Evidence")
+
+        self.assertEqual(client.models.generate_content.call_count, 3)
+
+
 class QueryRequestFilterTests(unittest.TestCase):
     def test_metadata_filters_are_optional_and_bounded(self):
         request = QueryRequest(
@@ -298,6 +573,122 @@ class QueryRequestFilterTests(unittest.TestCase):
             QueryRequest(question="Question", parvan=100)
         with self.assertRaises(ValueError):
             QueryRequest(question="Question", line_id="01001065")
+
+
+class SourceScopeTests(unittest.TestCase):
+    def test_ramayana_scope_detects_english_and_devanagari_queries(self):
+        engine = _memory_engine()
+        try:
+            with Session(engine) as session:
+                session.add_all(
+                    [
+                        Document(
+                            id="ramayana",
+                            title="Ramayana",
+                            filename="ram_02_u.htm",
+                            file_type=".htm",
+                            language="unknown",
+                        ),
+                        Document(
+                            id="other",
+                            title="Buddhist source",
+                            filename="goramaru.htm",
+                            file_type=".htm",
+                            language="unknown",
+                        ),
+                    ]
+                )
+                session.commit()
+
+                self.assertEqual(
+                    retrieval._source_scope_document_ids(
+                        session, "Why does Rama leave Ayodhyakanda?"
+                    ),
+                    {"ramayana"},
+                )
+                self.assertEqual(
+                    retrieval._source_scope_document_ids(
+                        session, "राम अयोध्या क्यों छोड़ते हैं?"
+                    ),
+                    {"ramayana"},
+                )
+                self.assertIsNone(
+                    retrieval._source_scope_document_ids(
+                        session, "What are the Vedic fire rituals?"
+                    )
+                )
+        finally:
+            engine.dispose()
+
+
+class SanskritInputTests(unittest.TestCase):
+    def test_devanagari_sanskrit_question_is_transliterated_for_search(self):
+        question = "रामः वनं किमर्थं गच्छति?"
+
+        self.assertEqual(
+            devanagari_to_iast(question),
+            "rāmaḥ vanaṃ kimarthaṃ gacchati?",
+        )
+        self.assertEqual(retrieval._detect_language(question), "sa")
+
+    def test_iast_sanskrit_is_detected_and_answer_language_alias_is_supported(self):
+        self.assertEqual(
+            retrieval._detect_language("rāmaḥ vanam kimarthaṃ gacchati?"),
+            "sa",
+        )
+        self.assertEqual(retrieval._language_code("Sanskrit"), "sa")
+        self.assertEqual(retrieval._language_name("sa"), "Sanskrit")
+
+    def test_sanskrit_query_searches_original_and_transliterated_text(self):
+        engine = _memory_engine()
+        question = "रामः वनं किमर्थं गच्छति?"
+        iast_query = "rāmaḥ vanaṃ kimarthaṃ gacchati?"
+        try:
+            with Session(engine) as session:
+                session.add(
+                    Document(
+                        id="ramayana",
+                        title="Ramayana",
+                        filename="ram_02_u.htm",
+                        file_type=".htm",
+                        language="unknown",
+                    )
+                )
+                chunk = Chunk(
+                    document_id="ramayana",
+                    chunk_index=0,
+                    text="rāmaḥ vanaṃ gacchati",
+                    page_start=1,
+                    page_end=1,
+                    language="unknown",
+                )
+                session.add(chunk)
+                session.commit()
+                session.refresh(chunk)
+                searched_queries = []
+
+                def search(query, top_k, allowed_ids=None):
+                    searched_queries.append(query)
+                    return [chunk.id]
+
+                with (
+                    patch.object(retrieval, "rewrite_query_for_sanskrit", return_value=None),
+                    patch.object(retrieval, "search_dense", side_effect=search),
+                    patch.object(retrieval, "search_sparse", side_effect=search),
+                    patch.object(retrieval, "rerank", return_value=[(chunk.id, 0.9)]),
+                    patch.object(
+                        retrieval,
+                        "generate_answer",
+                        return_value=GeneratedAnswer("उत्तरम्", [chunk.id]),
+                    ) as generate,
+                ):
+                    retrieval.answer_query(session, question, None)
+
+                self.assertIn(question, searched_queries)
+                self.assertIn(iast_query, searched_queries)
+                self.assertEqual(generate.call_args.args[:2], (question, "Sanskrit"))
+        finally:
+            engine.dispose()
 
 
 class MetadataMigrationTests(unittest.TestCase):

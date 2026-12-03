@@ -16,6 +16,44 @@ Scanned PDFs and image uploads require the Tesseract executable and the language
 selected by `TESSERACT_LANGS` (default `eng+hin+mar`). Set `ITIHASA_OCR_WORKERS` to cap
 parallel OCR tasks (default `2`).
 
+## Current corpus snapshot
+
+As of 2026-12-02, the local database contains 649 source documents: 648 indexed and
+1 failed. The health endpoint reports 316,568 dense vectors and 316,568 sparse-index
+entries; status is `ok`. The failed document is the previously reported Poetry upload
+(`kedvratu.htm`); the completed Rellit upload had no request failures.
+
+- Mahabharata: 18 text files (`MBh01.txt` through `MBh18.txt`)
+- Ramayana: 14 HTML files
+- Bhagavata Purana: 14 HTML files
+- Brahma Purana: 3 HTML files
+- Harivamsa: 1 HTML text
+- Bhagavadgita with four commentaries: 1 HTML file
+- Narayaniya section of the Mahabharata: 1 HTML file
+- Katha Upanishad: 1 HTML file
+- Isha Upanishad: 1 HTML file
+- Chandogya Upanishad: 1 HTML file
+- Brihadaranyaka Upanishad: 1 HTML file
+
+The `1_veda/` folder contains 110 HTML source files across `1_sam/`, `2_bra/`,
+`3_ara/`, `4_upa/`, and `5_vedang/`. All 110 were submitted successfully and indexed.
+Four Upanishads already in the corpus were reused through content-hash deduplication.
+
+The `4_rellit/` folder contains 395 HTML files across `buddh/`, `jaina/`, `saiva/`,
+and `vaisn/`. All 395 were submitted successfully on 2026-12-02 with no request
+failures. Content-hash deduplication reused files already present in the corpus. All
+accepted Rellit documents are indexed.
+
+The `5_poetry/` folder contains 226 HTML files. Its upload is paused at 66 of 226 files.
+A mistaken `2_epic/` upload was stopped
+after 28 requests; 26 additional records had entered the database and are included in
+the current total. The one failed record is `kedvratu.htm` from `5_poetry/`; its index
+metadata write was denied during restart recovery.
+
+The database, uploaded originals, indexes, and model cache are local runtime data under
+`backend/dataset/` and are intentionally excluded from Git. Source files are in the
+repository's top-level `dataset/` directory.
+
 ## Ingestion and indexing
 
 Uploads pass through a single bounded ingestion worker, then page-aware extraction and
@@ -49,11 +87,18 @@ the identifier attached to each resulting chunk. `book_number`, numeric `parvan`
 Metadata is prepended for dense and sparse indexing while citations retain the original
 extracted chunk text.
 
-Retrieval obtains up to 30 dense and 30 BM25 candidates, fuses them with RRF (`k=60`),
-reranks up to 25 candidates with `BAAI/bge-reranker-v2-m3`, and sends the top five passages
-to Gemini. Optional exact metadata filters (`book_number`, `parvan`, `line_id`, and
-`section_header`) can be included in `POST /api/query`. Reranker scores and final context
-chunk IDs are included in retrieval diagnostics.
+For cross-language questions over Sanskrit sources, the API asks Gemini to rewrite the
+question as a compact Sanskrit retrieval query in IAST and, when possible, Devanagari.
+It searches with both the original and rewritten query, fuses up to 30 dense and 30 BM25
+candidates per query with RRF (`k=60`), and reranks the fused candidates against both
+the original and Sanskrit queries, keeping each passage's stronger score. The top five
+original source passages go to Gemini, which may translate them into the selected answer
+language while staying grounded in those passages. If query
+rewriting fails, retrieval falls back to the original question. Optional exact metadata
+filters (`book_number`, `parvan`, `line_id`, and `section_header`) can be included in
+`POST /api/query`. Reranker scores and final context chunk IDs are included in retrieval
+diagnostics. Gemini 429 and temporary 5xx responses are retried up to three attempts
+with short backoff delays.
 
 The default dense model remains `intfloat/multilingual-e5-base` to reuse existing local
 FAISS indexes and avoid blocking startup with a full-corpus model migration. Its

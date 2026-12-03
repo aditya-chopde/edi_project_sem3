@@ -25,6 +25,69 @@ _sparse_corpus: list[list[str]] = []
 logger = logging.getLogger(__name__)
 
 _LEGACY_EMBEDDING_MODEL = "intfloat/multilingual-e5-base"
+_DEVANAGARI_VOWELS = {
+    "अ": "a", "आ": "ā", "इ": "i", "ई": "ī", "उ": "u", "ऊ": "ū",
+    "ऋ": "ṛ", "ॠ": "ṝ", "ऌ": "ḷ", "ॡ": "ḹ", "ए": "e", "ऐ": "ai",
+    "ओ": "o", "औ": "au",
+}
+_DEVANAGARI_VOWEL_SIGNS = {
+    "ा": "ā", "ि": "i", "ी": "ī", "ु": "u", "ू": "ū", "ृ": "ṛ",
+    "ॄ": "ṝ", "ॢ": "ḷ", "ॣ": "ḹ", "े": "e", "ै": "ai", "ो": "o",
+    "ौ": "au",
+}
+_DEVANAGARI_CONSONANTS = {
+    "क": "k", "ख": "kh", "ग": "g", "घ": "gh", "ङ": "ṅ",
+    "च": "c", "छ": "ch", "ज": "j", "झ": "jh", "ञ": "ñ",
+    "ट": "ṭ", "ठ": "ṭh", "ड": "ḍ", "ढ": "ḍh", "ण": "ṇ",
+    "त": "t", "थ": "th", "द": "d", "ध": "dh", "न": "n",
+    "प": "p", "फ": "ph", "ब": "b", "भ": "bh", "म": "m",
+    "य": "y", "र": "r", "ल": "l", "व": "v", "श": "ś",
+    "ष": "ṣ", "स": "s", "ह": "h", "ळ": "ḷ",
+}
+_DEVANAGARI_MARKS = {"ं": "ṃ", "ँ": "m̐", "ः": "ḥ", "ऽ": "'"}
+_SANSKRIT_LATIN_SUFFIXES = tuple(
+    "".join(
+        char
+        for char in unicodedata.normalize("NFKD", suffix.casefold())
+        if not unicodedata.category(char).startswith("M")
+    )
+    for suffix in (
+        "ānām", "ebhyaḥ", "ebhyas", "ebhyām", "asya", "ena",
+        "eṣu", "esu", "āt", "āḥ", "ah", "aḥ", "am", "as", "ā", "ī",
+    )
+)
+
+
+def devanagari_to_iast(text: str) -> str:
+    """Transliterate Devanagari Sanskrit query text to searchable IAST."""
+    output: list[str] = []
+    index = 0
+    while index < len(text):
+        character = text[index]
+        if character in _DEVANAGARI_CONSONANTS:
+            output.append(_DEVANAGARI_CONSONANTS[character])
+            index += 1
+            if index < len(text) and text[index] == "़":
+                nukta_forms = {"क": "q", "ख": "x", "ग": "ġ", "ज": "z", "ड": "ṛ", "ढ": "ṛh", "फ": "f"}
+                output[-1] = nukta_forms.get(character, output[-1])
+                index += 1
+            if index < len(text) and text[index] == "्":
+                index += 1
+            elif index < len(text) and text[index] in _DEVANAGARI_VOWEL_SIGNS:
+                output.append(_DEVANAGARI_VOWEL_SIGNS[text[index]])
+                index += 1
+            else:
+                output.append("a")
+        elif character in _DEVANAGARI_VOWELS:
+            output.append(_DEVANAGARI_VOWELS[character])
+            index += 1
+        elif character in _DEVANAGARI_MARKS:
+            output.append(_DEVANAGARI_MARKS[character])
+            index += 1
+        else:
+            output.append(character)
+            index += 1
+    return "".join(output)
 
 
 def _tokens(text: str) -> list[str]:
@@ -43,7 +106,38 @@ def _tokens(text: str) -> list[str]:
             current.clear()
     if current:
         tokens.append("".join(current))
-    return tokens
+
+    # Sanskrit sources often mix IAST with plain ASCII transliteration. Fold
+    # Latin diacritics so "rāma" and "rama" share sparse-index terms, while
+    # retaining Devanagari marks (which carry vowel/consonant information).
+    expanded: list[str] = []
+    for token in tokens:
+        is_latin = any("LATIN" in unicodedata.name(char, "") for char in token)
+        expanded.append(token)
+        folded = (
+            "".join(
+                char
+                for char in unicodedata.normalize("NFKD", token)
+                if not unicodedata.category(char).startswith("M")
+            )
+            if is_latin
+            else token
+        )
+        if folded != token:
+            expanded.append(folded)
+        if is_latin:
+            stemmed = folded
+            for folded_suffix in _SANSKRIT_LATIN_SUFFIXES:
+                if (
+                    stemmed.endswith(folded_suffix)
+                    and len(stemmed) - len(folded_suffix) >= 3
+                ):
+                    stemmed = stemmed[: -len(folded_suffix)]
+                    expanded.append(stemmed)
+                    break
+            if len(stemmed) >= 4 and stemmed.endswith("a"):
+                expanded.append(stemmed[:-1])
+    return expanded
 
 
 def _chunk_search_text(chunk: Chunk) -> str:
@@ -90,7 +184,7 @@ def _persist_sparse() -> None:
             "chunk_ids": _sparse_chunk_ids,
             "tokenized_corpus": _sparse_corpus,
             "bm25": _bm25,
-            "tokenizer_version": 2,
+            "tokenizer_version": 3,
         },
     )
 
@@ -119,7 +213,7 @@ def _load_sparse(session: Session) -> None:
         chunk_ids = metadata["chunk_ids"]
         corpus = metadata["tokenized_corpus"]
         if (
-            metadata.get("tokenizer_version") != 2
+            metadata.get("tokenizer_version") != 3
             or chunk_ids != expected_ids
             or len(corpus) != len(expected_ids)
         ):
@@ -178,7 +272,7 @@ def load_indexes(session: Session) -> None:
                 if config.FAISS_INDEX_PATH.exists()
                 else None
             )
-            if loaded_index is None and not saved_ids:
+            if loaded_index is None and not saved_ids and not chunk_ids:
                 _dense_index = None
                 _dense_chunk_ids = []
             elif (
@@ -191,10 +285,28 @@ def load_indexes(session: Session) -> None:
                 )
                 and loaded_index is not None
                 and loaded_index.ntotal == len(saved_ids)
-                and set(saved_ids) == set(chunk_ids)
+                and len(set(saved_ids)) == len(saved_ids)
+                and set(saved_ids).issubset(chunk_ids)
             ):
                 _dense_index = loaded_index
                 _dense_chunk_ids = list(saved_ids)
+                saved_id_set = set(saved_ids)
+                missing_chunks = [
+                    chunk
+                    for chunk in chunks
+                    if chunk.id is not None and int(chunk.id) not in saved_id_set
+                ]
+                if missing_chunks:
+                    logger.warning(
+                        "Adding chunks missing from saved dense index "
+                        "(existing_vectors=%d, missing_vectors=%d)",
+                        len(saved_ids),
+                        len(missing_chunks),
+                    )
+                    vectors = embed_passages(
+                        [_chunk_search_text(chunk) for chunk in missing_chunks]
+                    )
+                    add_vectors(missing_chunks, vectors)
             else:
                 _rebuild_dense(chunks)
         except (

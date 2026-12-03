@@ -30,6 +30,8 @@ SUPPORTED_EXTENSIONS = {
     ".bmp",
     ".txt",
     ".md",
+    ".htm",
+    ".html",
     ".docx",
     ".epub",
     ".csv",
@@ -68,7 +70,7 @@ SPARSE_TOP_K = 30
 FUSED_TOP_K = 25
 RERANKED_TOP_K = 5
 RRF_K = 60
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 CORS_ORIGINS = [
     origin.strip()
     for origin in os.getenv(
