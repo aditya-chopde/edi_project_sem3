@@ -690,6 +690,26 @@
   font-size: 9px;
 }
 
+.itihasa-response-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid #e7e2d8;
+  border-radius: 99px;
+  background: #f6f3ec;
+  color: #6b797c;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+
+.itihasa-response-time.is-live {
+  border-color: #dec7aa;
+  background: #fbf2e6;
+  color: #a66c49;
+}
+
 .itihasa-live-status {
   display: flex;
   align-items: center;
@@ -1819,6 +1839,496 @@
   .itihasa-settings-card {
     align-items: flex-start;
     flex-direction: column;
+  }
+}
+
+/* Dark mode overrides for workspace */
+.dark .itihasa-app-shell {
+  --chat-ink: #eae6dd;
+  --chat-muted: #93a1a9;
+  --chat-border: #2a3540;
+  --chat-paper: #182027;
+  color: var(--chat-ink);
+  background: #11161b;
+}
+
+.dark .itihasa-sidebar {
+  border-right-color: #26313b;
+  background: #141b21;
+}
+
+.dark .itihasa-logo {
+  color: #eae6dd;
+}
+
+.dark .itihasa-logo em,
+.dark .itihasa-filter-count,
+.dark .itihasa-history-title svg,
+.dark .itihasa-local-badge,
+.dark .itihasa-eyebrow,
+.dark .itihasa-empty-state h1 em,
+.dark .itihasa-suggestions-label svg,
+.dark .itihasa-suggestion-index,
+.dark .itihasa-citation,
+.dark .itihasa-pipeline-loader svg,
+.dark .itihasa-sources-heading > span svg,
+.dark .itihasa-demo-tag,
+.dark .itihasa-document-status,
+.dark .itihasa-dashboard-grid article > span {
+  color: #d48b63;
+}
+
+.dark .itihasa-logo-mark,
+.dark .itihasa-empty-mark {
+  border-color: #6b4b33;
+  background: #271e17;
+  color: #e09c72;
+}
+
+.dark .itihasa-new-chat {
+  border-color: #2f3b47;
+  background: #1a232b;
+  color: #e4dfd5;
+  box-shadow: 0 2px 10px #00000033;
+}
+
+.dark .itihasa-new-chat:hover {
+  background: #222d37;
+  border-color: #4f6170;
+}
+
+.dark .itihasa-side-label,
+.dark .itihasa-conversation-count,
+.dark .itihasa-history-date,
+.dark .itihasa-history-empty,
+.dark .itihasa-sidebar-foot,
+.dark .itihasa-breadcrumb,
+.dark .itihasa-answer-language,
+.dark .itihasa-demo-disclaimer,
+.dark .itihasa-message-time,
+.dark .itihasa-attachment-chip small,
+.dark .itihasa-sources-heading > small,
+.dark .itihasa-source-main small,
+.dark .itihasa-source-score small,
+.dark .itihasa-source-chevron,
+.dark .itihasa-source-detail > span,
+.dark .itihasa-composer-hint,
+.dark .itihasa-secondary-intro,
+.dark .itihasa-archive-card small,
+.dark .itihasa-dashboard-grid article > p,
+.dark .itihasa-settings-card p {
+  color: #88969e;
+}
+
+.dark .itihasa-side-nav > button {
+  color: #9ba8b0;
+}
+
+.dark .itihasa-side-nav > button:hover,
+.dark .itihasa-side-nav > button.is-active,
+.dark .itihasa-history-row:hover,
+.dark .itihasa-history-row.is-selected {
+  background: #202a33;
+  color: #eae6dd;
+}
+
+.dark .itihasa-chat-search {
+  border-color: #28333e;
+  background: #171f26;
+  color: #8a98a0;
+}
+
+.dark .itihasa-chat-search input {
+  color: #eae6dd;
+}
+
+.dark .itihasa-chat-search input::placeholder,
+.dark .itihasa-composer > textarea::placeholder {
+  color: #6d7b83;
+}
+
+.dark .itihasa-history-select {
+  color: #b4c0c7;
+}
+
+.dark .itihasa-history-title {
+  color: #d6dde1;
+}
+
+.dark .itihasa-icon-button {
+  color: #93a1a9;
+}
+
+.dark .itihasa-icon-button:hover,
+.dark .itihasa-icon-button.is-selected,
+.dark .itihasa-icon-button.is-saved {
+  background: #222d37;
+  color: #e09c72;
+}
+
+.dark .itihasa-row-menu {
+  border-color: #2f3b47;
+  background: #1a232b;
+  box-shadow: 0 10px 28px #00000059;
+}
+
+.dark .itihasa-row-menu button {
+  color: #c5cfd4;
+}
+
+.dark .itihasa-row-menu button:hover {
+  background: #24303a;
+}
+
+.dark .itihasa-row-menu button.is-danger,
+.dark .itihasa-error-message,
+.dark .itihasa-document-status.is-failed,
+.dark .itihasa-toast.error svg {
+  color: #e08272;
+}
+
+.dark .itihasa-sidebar-foot {
+  border-top-color: #26313b;
+}
+
+.dark .itihasa-header {
+  border-bottom-color: #242f39;
+  background: #11161b;
+}
+
+.dark .itihasa-header-title strong,
+.dark .itihasa-empty-state h1,
+.dark .itihasa-secondary-view h1,
+.dark .itihasa-assistant-heading > strong,
+.dark .itihasa-markdown h1,
+.dark .itihasa-markdown h2,
+.dark .itihasa-markdown h3,
+.dark .itihasa-markdown strong,
+.dark .itihasa-sources-heading > span,
+.dark .itihasa-source-main strong,
+.dark .itihasa-archive-card h2,
+.dark .itihasa-dashboard-grid article > strong,
+.dark .itihasa-settings-card strong {
+  color: #eae6dd;
+}
+
+.dark .itihasa-breadcrumb span {
+  color: #4a5964;
+}
+
+.dark .itihasa-select,
+.dark .itihasa-mode-select {
+  border-color: #2a3540;
+  background: #182027;
+  color: #9ba8b0;
+}
+
+.dark .itihasa-select select,
+.dark .itihasa-mode-select select {
+  color: #dce2e5;
+}
+
+.dark .itihasa-select select option,
+.dark .itihasa-mode-select select option {
+  background: #182027;
+  color: #eae6dd;
+}
+
+.dark .itihasa-thread {
+  scrollbar-color: #323f4b transparent;
+}
+
+.dark .itihasa-empty-state > p,
+.dark .itihasa-suggestions-label,
+.dark .itihasa-pipeline-loader,
+.dark .itihasa-archive-card p,
+.dark .itihasa-honesty-card p {
+  color: #9ba8b0;
+}
+
+.dark .itihasa-suggestion {
+  border-color: #28333d;
+  background: #171f26;
+  color: #d0d8dc;
+}
+
+.dark .itihasa-suggestion:hover {
+  border-color: #8c6445;
+  background: #1d2730;
+}
+
+.dark .itihasa-suggestion small {
+  color: #84929a;
+}
+
+.dark .itihasa-suggestion strong {
+  color: #eae6dd;
+}
+
+.dark .itihasa-suggestion > svg {
+  color: #9b8269;
+}
+
+.dark .itihasa-user-bubble {
+  border-color: #323c46;
+  background: #1f2932;
+  color: #eae6dd;
+}
+
+.dark .itihasa-attachment-chip,
+.dark .itihasa-pending-attachment {
+  border-color: #3e342a;
+  background: #211c17;
+  color: #d9b693;
+}
+
+.dark .itihasa-assistant-avatar {
+  background: #2b2118;
+  color: #e09c72;
+}
+
+.dark .itihasa-live-status {
+  color: #d4a678;
+}
+
+.dark .itihasa-live-status i {
+  background: #d4a678;
+}
+
+.dark .itihasa-response-time {
+  border-color: #2c3844;
+  background: #1a232b;
+  color: #9cb0b8;
+}
+
+.dark .itihasa-response-time.is-live {
+  border-color: #6b4b33;
+  background: #271e17;
+  color: #e09c72;
+}
+
+.dark .itihasa-assistant-content,
+.dark .itihasa-source-detail p {
+  color: #cfd7dc;
+}
+
+.dark .itihasa-markdown li::marker {
+  color: #d48b63;
+}
+
+.dark .itihasa-markdown code {
+  background: #212b34;
+  color: #e2b48d;
+}
+
+.dark .itihasa-markdown pre {
+  border-color: #2b3742;
+  background: #141b21;
+  color: #d5dde1;
+}
+
+.dark .itihasa-markdown th,
+.dark .itihasa-markdown td {
+  border-color: #2b3742;
+}
+
+.dark .itihasa-markdown th {
+  background: #1b242c;
+  color: #eae6dd;
+}
+
+.dark .itihasa-citation:hover {
+  color: #f0b58d;
+}
+
+.dark .itihasa-stream-cursor {
+  background: #d48b63;
+}
+
+.dark .itihasa-stopped-note {
+  color: #c89b72;
+}
+
+.dark .itihasa-sources,
+.dark .itihasa-archive-card,
+.dark .itihasa-dashboard-grid article,
+.dark .itihasa-settings-card {
+  border-color: #28333e;
+  background: #171f26;
+}
+
+.dark .itihasa-source-card {
+  border-color: #242f39;
+}
+
+.dark .itihasa-source-card.is-highlighted {
+  border-color: #9d714d;
+  background: #271f18;
+}
+
+.dark .itihasa-source-trigger {
+  color: #c2cdd3;
+}
+
+.dark .itihasa-source-number {
+  background: #2a2118;
+  color: #e09c72;
+}
+
+.dark .itihasa-source-score,
+.dark .itihasa-document-status.is-indexed,
+.dark .itihasa-toast.success svg {
+  color: #87b194;
+}
+
+.dark .itihasa-source-detail {
+  border-top-color: #242f39;
+}
+
+.dark .itihasa-action-divider,
+.dark .itihasa-toolbar-separator {
+  border-left-color: #2a3540;
+}
+
+.dark .itihasa-composer-wrap {
+  background: #11161b;
+}
+
+.dark .itihasa-composer {
+  border-color: #2b3742;
+  background: #182027;
+  box-shadow: 0 6px 24px #00000040;
+}
+
+.dark .itihasa-composer:focus-within {
+  border-color: #8c6445;
+  box-shadow: 0 6px 26px #00000059;
+}
+
+.dark .itihasa-composer > textarea {
+  color: #eae6dd;
+}
+
+.dark .itihasa-attach-button {
+  color: #93a1a9;
+}
+
+.dark .itihasa-attach-button:hover {
+  background: #222d37;
+  color: #e09c72;
+}
+
+.dark .itihasa-composer .itihasa-select,
+.dark .itihasa-composer .itihasa-mode-select {
+  border-color: transparent;
+  background: transparent;
+}
+
+.dark .itihasa-send-button {
+  background: #d48b63;
+  color: #11161b;
+}
+
+.dark .itihasa-send-button:hover {
+  background: #e09a73;
+}
+
+.dark .itihasa-send-button:disabled {
+  background: #232d36;
+  color: #5b6870;
+}
+
+.dark .itihasa-stop-button {
+  background: #2b211a;
+  color: #e09c72;
+}
+
+.dark .itihasa-stop-button:hover {
+  background: #382a21;
+}
+
+.dark .itihasa-composer-hint kbd {
+  border-color: #2c3844;
+  background: #1a232b;
+  color: #9eb0b8;
+}
+
+.dark .itihasa-archive-search,
+.dark .itihasa-archive-file,
+.dark .itihasa-archive-refresh {
+  border-color: #2a3540;
+  background: #182027;
+  color: #a9b6bd;
+}
+
+.dark .itihasa-archive-search input {
+  color: #eae6dd;
+}
+
+.dark .itihasa-archive-refresh:hover {
+  background: #222d37;
+}
+
+.dark .itihasa-source-icon {
+  background: #1e2c27;
+  color: #87b194;
+}
+
+.dark .itihasa-document-progress {
+  background: #242f39;
+}
+
+.dark .itihasa-document-progress span {
+  background: #d48b63;
+}
+
+.dark .itihasa-document-delete {
+  color: #cf8577;
+}
+
+.dark .itihasa-document-delete:hover {
+  color: #ef9c8c;
+}
+
+.dark .itihasa-api-error {
+  border-color: #5b312a;
+  background: #2b1a17;
+  color: #f0a89b;
+}
+
+.dark .itihasa-api-error button {
+  color: #f0a89b;
+}
+
+.dark .itihasa-honesty-card {
+  border-color: #3a3026;
+  background: #1f1a15;
+  color: #d4a678;
+}
+
+.dark .itihasa-clear-button {
+  background: #2e1d1a;
+  color: #e88e7e;
+}
+
+.dark .itihasa-clear-button:hover {
+  background: #3c2420;
+}
+
+.dark .itihasa-toast {
+  border-color: #2c3844;
+  background: #1a232b;
+  box-shadow: 0 10px 30px #00000059;
+  color: #dce2e5;
+}
+
+.dark .itihasa-mobile-scrim.is-open {
+  background: #06090ca6;
+}
+
+@media (max-width: 920px) {
+  .dark .itihasa-sidebar {
+    box-shadow: 12px 0 32px #00000066;
   }
 }
 

@@ -1,4 +1,6 @@
 import logging
+from time import perf_counter
+
 from langdetect import DetectorFactory, LangDetectException, detect
 from sqlmodel import Session, select
 
@@ -9,7 +11,7 @@ from app.services.indexes import (
     _tokens,
     devanagari_to_iast,
     reciprocal_rank_fusion,
-    search_dense,
+    search_dense_many,
     search_sparse,
 )
 from app.services.llm import generate_answer, rewrite_query_for_sanskrit
@@ -35,6 +37,33 @@ _SANSKRIT_ASCII_MARKERS = {
     "vadati", "vanam", "asti", "gatah", "karmani",
 }
 
+_GITA_NARRATOR_MARKERS = (
+    "narrat",
+    "who tells",
+    "who spoke",
+    "who is the speaker",
+    "कथावाचक",
+    "कौन सुनाता",
+    "कौन बताता",
+    "किसने सुनाई",
+    "किसने सुनाया",
+    "कोण सांगतो",
+    "कोण कथन",
+    "निवेदक",
+)
+
+
+def _asks_about_dhritarashtra_narrator(question: str) -> bool:
+    normalized = question.casefold()
+    asks_about_narrator = any(
+        marker in normalized for marker in _GITA_NARRATOR_MARKERS
+    )
+    asks_about_dhritarashtra = any(
+        name in normalized
+        for name in ("dhritarashtra", "dhṛtarāṣṭra", "धृतराष्ट्र")
+    )
+    return asks_about_narrator and asks_about_dhritarashtra
+
 
 def _source_scope_document_ids(session: Session, question: str) -> set[str] | None:
     """Limit retrieval to the named source work when the question makes it clear."""
@@ -55,12 +84,14 @@ def _source_scope_document_ids(session: Session, question: str) -> set[str] | No
     has_ayodhya = any(
         token.startswith(("ayodhya", "ayodhyā", "अयोध्या")) for token in tokens
     )
-    if any(alias in normalized for alias in ramayana_aliases) or (
+    if _asks_about_dhritarashtra_narrator(question) or any(
+        alias in normalized for alias in gita_aliases
+    ):
+        work = "gita"
+    elif any(alias in normalized for alias in ramayana_aliases) or (
         has_rama and has_ayodhya
     ):
         work = "ramayana"
-    elif any(alias in normalized for alias in gita_aliases):
-        work = "gita"
     elif any(alias in normalized for alias in mahabharata_aliases):
         work = "mahabharata"
     else:
@@ -99,6 +130,72 @@ def _source_scope_document_ids(session: Session, question: str) -> set[str] | No
         logger.warning("No indexed documents matched detected source work=%s", work)
         return None
     return document_ids
+
+
+def _gita_narrator_evidence(
+    session: Session,
+    question: str,
+    source_document_ids: set[str] | None,
+) -> list[Chunk]:
+    if (
+        not _asks_about_dhritarashtra_narrator(question)
+        or not source_document_ids
+    ):
+        return []
+
+    sanjaya_speaks = session.exec(
+        select(Chunk)
+        .where(
+            Chunk.document_id.in_(source_document_ids),
+            Chunk.text.contains("संजय उवाच"),
+            Chunk.text.contains("किमकुर्वत संजय"),
+        )
+        .order_by(Chunk.chunk_index)
+    ).first()
+    if sanjaya_speaks is None or sanjaya_speaks.id is None:
+        return []
+
+    chapter_id = (
+        sanjaya_speaks.line_id[:8]
+        if sanjaya_speaks.line_id is not None
+        else None
+    )
+    if chapter_id is None:
+        return []
+    dhritarashtra_speaks = session.exec(
+        select(Chunk)
+        .where(
+            Chunk.document_id == sanjaya_speaks.document_id,
+            Chunk.text.contains(f"{chapter_id}  धृतराष्ट्र उवाच"),
+        )
+        .order_by(Chunk.chunk_index)
+    ).first()
+    if dhritarashtra_speaks is None or dhritarashtra_speaks.id is None:
+        return []
+    return [dhritarashtra_speaks, sanjaya_speaks]
+
+
+def _has_structured_sanskrit_source(
+    session: Session, source_document_ids: set[str] | None
+) -> bool:
+    statement = select(Chunk.line_id, Chunk.text).where(
+        Chunk.line_id.is_not(None)
+    )
+    if source_document_ids is not None:
+        statement = statement.where(Chunk.document_id.in_(source_document_ids))
+    for line_id, text in session.exec(statement.limit(32)).all():
+        has_structured_id = (
+            isinstance(line_id, str)
+            and len(line_id) == 9
+            and line_id[:8].isdigit()
+            and line_id[8].isalpha()
+        )
+        has_devanagari = isinstance(text, str) and any(
+            "\u0900" <= character <= "\u097f" for character in text
+        )
+        if has_structured_id and has_devanagari:
+            return True
+    return False
 
 
 def _language_name(language_code: str) -> str:
@@ -153,15 +250,111 @@ def answer_query(
     line_id: str | None = None,
     section_header: str | None = None,
 ) -> QueryResponse:
+    query_started_at = perf_counter()
+    detected_language = _detect_language(question)
     language_code = (
         _language_code(requested_language)
         if requested_language
-        else _detect_language(question)
+        else detected_language
     )
     language = _language_name(language_code)
-    input_language = _language_name(_detect_language(question))
+    input_language = _language_name(detected_language)
+    source_document_ids = _source_scope_document_ids(session, question)
+    narrator_evidence = _gita_narrator_evidence(
+        session, question, source_document_ids
+    )
+    if narrator_evidence:
+        logger.info(
+            "Retrieved paired Sanskrit speaker-marker evidence "
+            "(chunk_ids=%s)",
+            [chunk.id for chunk in narrator_evidence],
+        )
+        narrator_started_at = perf_counter()
+        narrator_ids = [
+            int(chunk.id) for chunk in narrator_evidence if chunk.id is not None
+        ]
+        documents = {
+            document.id: document
+            for document in session.exec(
+                select(Document).where(
+                    Document.id.in_(
+                        {chunk.document_id for chunk in narrator_evidence}
+                    )
+                )
+            ).all()
+        }
+        passages = []
+        for chunk in narrator_evidence:
+            document = documents.get(chunk.document_id)
+            title = document.title if document else chunk.document_id
+            passages.append(
+                f"[chunk_db_id={chunk.id} | doc={title} | "
+                f"page={chunk.page_start}]\n{chunk.text}"
+            )
+        ranked_evidence = rerank(
+            "\n".join((question, "धृतराष्ट्र उवाच संजय उवाच")),
+            narrator_evidence,
+            top_k=len(narrator_evidence),
+        )
+        generated = generate_answer(question, language, "\n\n".join(passages))
+        cited_ids = set(generated.cited_chunk_ids).intersection(narrator_ids)
+        if cited_ids != set(narrator_ids):
+            logger.warning(
+                "LLM omitted one or more retrieved speaker-attribution citations "
+                "(cited_ids=%s, required_ids=%s)",
+                sorted(cited_ids),
+                narrator_ids,
+            )
+        citations = []
+        for chunk in narrator_evidence:
+            if chunk.id is None:
+                continue
+            document = documents.get(chunk.document_id)
+            if document is None:
+                continue
+            citations.append(
+                Citation(
+                    chunk_db_id=chunk.id,
+                    document_id=document.id,
+                    title=document.title,
+                    page_start=chunk.page_start,
+                    page_end=chunk.page_end,
+                    excerpt=chunk.text[:500],
+                )
+            )
+        reranked_by_id = {chunk_id: score for chunk_id, score in ranked_evidence}
+        diagnostics = RetrievalDiagnostics(
+            dense_hits=[],
+            sparse_hits=[],
+            fused=[],
+            reranked=[
+                FusedHit(chunk_id=chunk_id, score=reranked_by_id[chunk_id])
+                for chunk_id in narrator_ids
+                if chunk_id in reranked_by_id
+            ],
+            chunk_ids=narrator_ids,
+        )
+        logger.info(
+            "Structured source retrieval and generation completed "
+            "(retrieved_chunks=%d, cited_chunks=%d, total_seconds=%.3f)",
+            len(narrator_ids),
+            len(citations),
+            perf_counter() - narrator_started_at,
+        )
+        return QueryResponse(
+            answer=generated.answer,
+            citations=citations,
+            used_chunk_ids=[citation.chunk_db_id for citation in citations],
+            retrieval=diagnostics,
+        )
+
+    rewrite_started_at = perf_counter()
     try:
-        rewritten_queries = rewrite_query_for_sanskrit(question, input_language)
+        rewritten_queries = (
+            rewrite_query_for_sanskrit(question, input_language)
+            if input_language == "Sanskrit"
+            else None
+        )
     except Exception as error:
         logger.warning(
             "Sanskrit query rewrite failed (%s, status=%s); falling back to the "
@@ -170,6 +363,7 @@ def answer_query(
             getattr(error, "status_code", getattr(error, "code", None)),
         )
         rewritten_queries = None
+    rewrite_elapsed = perf_counter() - rewrite_started_at
     if isinstance(rewritten_queries, str):
         rewritten_queries = [rewritten_queries]
     direct_queries = [question]
@@ -209,7 +403,6 @@ def answer_query(
             for chunk in session.exec(statement).all()
             if chunk.id is not None
         }
-    source_document_ids = _source_scope_document_ids(session, question)
     if source_document_ids is not None:
         source_chunk_ids = {
             int(chunk_id)
@@ -223,23 +416,104 @@ def answer_query(
             if allowed_ids is None
             else allowed_ids.intersection(source_chunk_ids)
         )
-    dense_lists = [
-        search_dense(query, config.DENSE_TOP_K, allowed_ids)
-        for query in retrieval_queries
-    ]
+    retrieval_started_at = perf_counter()
+    dense_lists = search_dense_many(
+        retrieval_queries, config.DENSE_TOP_K, allowed_ids
+    )
     sparse_lists = [
         search_sparse(query, config.SPARSE_TOP_K, allowed_ids)
         for query in retrieval_queries
     ]
+    retrieval_elapsed = perf_counter() - retrieval_started_at
     dense_ids = list(
         dict.fromkeys(chunk_id for hits in dense_lists for chunk_id in hits)
     )
     sparse_ids = list(
         dict.fromkeys(chunk_id for hits in sparse_lists for chunk_id in hits)
     )
-    fused = reciprocal_rank_fusion(
-        [*dense_lists, *sparse_lists], top_k=config.FUSED_TOP_K
+    shared_hits = set(dense_ids).intersection(sparse_ids)
+    if (
+        input_language != "Sanskrit"
+        and len(shared_hits) < 2
+        and _has_structured_sanskrit_source(session, source_document_ids)
+    ):
+        rewrite_started_at = perf_counter()
+        try:
+            rewritten_queries = rewrite_query_for_sanskrit(
+                question, input_language
+            )
+        except Exception as error:
+            logger.warning(
+                "Cross-language Sanskrit query rewrite failed (%s, status=%s); "
+                "continuing with original retrieval results",
+                type(error).__name__,
+                getattr(error, "status_code", getattr(error, "code", None)),
+            )
+            rewritten_queries = None
+        rewrite_elapsed += perf_counter() - rewrite_started_at
+        if isinstance(rewritten_queries, str):
+            rewritten_queries = [rewritten_queries]
+        additional_queries = list(
+            dict.fromkeys(
+                query.strip()
+                for query in (rewritten_queries or [])
+                if query.strip()
+                and query.strip().casefold() not in {
+                    existing.casefold() for existing in retrieval_queries
+                }
+            )
+        )
+        if additional_queries:
+            retrieval_queries.extend(additional_queries)
+            additional_retrieval_started_at = perf_counter()
+            dense_lists.extend(
+                search_dense_many(
+                    additional_queries, config.DENSE_TOP_K, allowed_ids
+                )
+            )
+            sparse_lists.extend(
+                search_sparse(query, config.SPARSE_TOP_K, allowed_ids)
+                for query in additional_queries
+            )
+            retrieval_elapsed += (
+                perf_counter() - additional_retrieval_started_at
+            )
+            dense_ids = list(
+                dict.fromkeys(
+                    chunk_id for hits in dense_lists for chunk_id in hits
+                )
+            )
+            sparse_ids = list(
+                dict.fromkeys(
+                    chunk_id for hits in sparse_lists for chunk_id in hits
+                )
+            )
+    fusion_started_at = perf_counter()
+    ranked_lists = [*dense_lists, *sparse_lists]
+    narrator_evidence_ids = {
+        int(chunk.id) for chunk in narrator_evidence if chunk.id is not None
+    }
+    if narrator_evidence_ids:
+        ranked_lists.append(
+            [int(chunk.id) for chunk in narrator_evidence if chunk.id is not None]
+        )
+    all_fused = reciprocal_rank_fusion(
+        ranked_lists,
+        top_k=sum(len(ranked_list) for ranked_list in ranked_lists),
     )
+    fused = all_fused[: config.FUSED_TOP_K]
+    missing_evidence_ids = narrator_evidence_ids.difference(
+        chunk_id for chunk_id, _ in fused
+    )
+    if missing_evidence_ids:
+        evidence_hits = [
+            hit for hit in all_fused if hit[0] in missing_evidence_ids
+        ]
+        fused = [
+            *fused[: max(0, config.FUSED_TOP_K - len(evidence_hits))],
+            *evidence_hits,
+        ]
+        fused.sort(key=lambda hit: (-hit[1], hit[0]))
     fused_ids = [chunk_id for chunk_id, _ in fused]
     chunks = (
         list(session.exec(select(Chunk).where(Chunk.id.in_(fused_ids))).all())
@@ -254,20 +528,33 @@ def answer_query(
         for chunk_id in fused_ids
         if chunk_id in chunks_by_id
     ]
-    rerank_queries = retrieval_queries
-    rerank_scores: dict[int, float] = {}
-    for query in rerank_queries:
-        for chunk_id, score in rerank(
-            query,
-            fused_chunks,
-            top_k=config.FUSED_TOP_K,
-        ):
-            rerank_scores[chunk_id] = max(
-                rerank_scores.get(chunk_id, float("-inf")), score
-            )
-    reranked = sorted(
-        rerank_scores.items(), key=lambda hit: (-hit[1], hit[0])
-    )[: config.RERANKED_TOP_K]
+    fusion_elapsed = perf_counter() - fusion_started_at
+    rerank_started_at = perf_counter()
+    rerank_query = "\n".join(retrieval_queries)
+    reranked = rerank(
+        rerank_query,
+        fused_chunks,
+        top_k=(
+            len(fused_chunks)
+            if narrator_evidence_ids
+            else config.RERANKED_TOP_K
+        ),
+    )
+    if narrator_evidence_ids:
+        evidence_scores = {
+            chunk_id: score
+            for chunk_id, score in reranked
+            if chunk_id in narrator_evidence_ids
+        }
+        other_reranked = [
+            hit for hit in reranked if hit[0] not in narrator_evidence_ids
+        ]
+        reranked = [
+            *other_reranked[: max(0, config.RERANKED_TOP_K - len(evidence_scores))],
+            *evidence_scores.items(),
+        ]
+        reranked.sort(key=lambda hit: (-hit[1], hit[0]))
+    rerank_elapsed = perf_counter() - rerank_started_at
     context_ids = [chunk_id for chunk_id, _ in reranked]
     context_chunks = [chunks_by_id[chunk_id] for chunk_id in context_ids]
     documents = (
@@ -298,6 +585,20 @@ def answer_query(
         chunk_ids=context_ids,
     )
     if not context_chunks:
+        logger.info(
+            "Query pipeline timing (rewrite_seconds=%.3f, retrieval_seconds=%.3f, "
+            "fusion_seconds=%.3f, rerank_seconds=%.3f, generation_seconds=0.000, "
+            "total_seconds=%.3f, "
+            "query_variants=%d, fused=%d, reranked=%d)",
+            rewrite_elapsed,
+            retrieval_elapsed,
+            fusion_elapsed,
+            rerank_elapsed,
+            perf_counter() - query_started_at,
+            len(retrieval_queries),
+            len(fused),
+            len(reranked),
+        )
         return QueryResponse(
             answer=_NO_EVIDENCE.get(language_code, _NO_EVIDENCE["en"]),
             citations=[],
@@ -313,7 +614,9 @@ def answer_query(
             f"[chunk_db_id={chunk.id} | doc={title} | page={chunk.page_start}]\n"
             f"{chunk.text}"
         )
+    generation_started_at = perf_counter()
     generated = generate_answer(question, language, "\n\n".join(passages))
+    generation_elapsed = perf_counter() - generation_started_at
     allowed_ids = set(context_ids)
     used_ids = list(
         dict.fromkeys(
@@ -339,9 +642,25 @@ def answer_query(
                 excerpt=chunk.text[:500],
             )
         )
-    return QueryResponse(
+    response = QueryResponse(
         answer=generated.answer,
         citations=citations,
         used_chunk_ids=used_ids,
         retrieval=diagnostics,
     )
+    logger.info(
+        "Query pipeline timing (rewrite_seconds=%.3f, retrieval_seconds=%.3f, "
+        "fusion_seconds=%.3f, rerank_seconds=%.3f, generation_seconds=%.3f, "
+        "total_seconds=%.3f, "
+        "query_variants=%d, fused=%d, reranked=%d)",
+        rewrite_elapsed,
+        retrieval_elapsed,
+        fusion_elapsed,
+        rerank_elapsed,
+        generation_elapsed,
+        perf_counter() - query_started_at,
+        len(retrieval_queries),
+        len(fused),
+        len(reranked),
+    )
+    return response

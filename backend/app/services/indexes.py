@@ -13,12 +13,13 @@ from sqlmodel import Session, select
 
 from app import config
 from app.models import Chunk, Document
-from app.services.embeddings import embed_passages, embed_query
+from app.services.embeddings import embed_passages, embed_queries
 from app.services.metadata import build_embedding_text
 
 _lock = RLock()
 _dense_index: faiss.Index | None = None
 _dense_chunk_ids: list[int] = []
+_dense_positions_by_id: dict[int, int] = {}
 _bm25: BM25Okapi | None = None
 _sparse_chunk_ids: list[int] = []
 _sparse_corpus: list[list[str]] = []
@@ -189,6 +190,24 @@ def _persist_sparse() -> None:
     )
 
 
+def _set_dense_chunk_ids(chunk_ids: Sequence[int]) -> None:
+    global _dense_chunk_ids, _dense_positions_by_id
+    _dense_chunk_ids = list(chunk_ids)
+    _dense_positions_by_id = {
+        chunk_id: position for position, chunk_id in enumerate(_dense_chunk_ids)
+    }
+
+
+def _append_dense_chunk_ids(chunk_ids: Sequence[int]) -> None:
+    start = len(_dense_chunk_ids)
+    appended_ids = list(chunk_ids)
+    _dense_chunk_ids.extend(appended_ids)
+    _dense_positions_by_id.update(
+        (chunk_id, start + offset)
+        for offset, chunk_id in enumerate(appended_ids)
+    )
+
+
 def rebuild_sparse(session: Session) -> None:
     global _bm25, _sparse_chunk_ids, _sparse_corpus
     with _lock:
@@ -242,7 +261,7 @@ def _rebuild_dense(chunks: Sequence[Chunk]) -> None:
     global _dense_index, _dense_chunk_ids
     if not chunks:
         _dense_index = None
-        _dense_chunk_ids = []
+        _set_dense_chunk_ids([])
         config.FAISS_INDEX_PATH.unlink(missing_ok=True)
         _write_pickle(
             config.FAISS_META_PATH,
@@ -253,7 +272,9 @@ def _rebuild_dense(chunks: Sequence[Chunk]) -> None:
     index = faiss.IndexFlatIP(vectors.shape[1])
     index.add(vectors)
     _dense_index = index
-    _dense_chunk_ids = [int(chunk.id) for chunk in chunks if chunk.id is not None]
+    _set_dense_chunk_ids(
+        [int(chunk.id) for chunk in chunks if chunk.id is not None]
+    )
     _persist_dense()
 
 
@@ -274,7 +295,7 @@ def load_indexes(session: Session) -> None:
             )
             if loaded_index is None and not saved_ids and not chunk_ids:
                 _dense_index = None
-                _dense_chunk_ids = []
+                _set_dense_chunk_ids([])
             elif (
                 (
                     metadata.get("embedding_model") == config.EMBEDDING_MODEL
@@ -289,7 +310,7 @@ def load_indexes(session: Session) -> None:
                 and set(saved_ids).issubset(chunk_ids)
             ):
                 _dense_index = loaded_index
-                _dense_chunk_ids = list(saved_ids)
+                _set_dense_chunk_ids(saved_ids)
                 saved_id_set = set(saved_ids)
                 missing_chunks = [
                     chunk
@@ -333,7 +354,9 @@ def add_vectors(chunks: Sequence[Chunk], vectors: np.ndarray) -> None:
         elif _dense_index.d != vectors.shape[1]:
             raise ValueError("Embedding dimensions do not match the saved FAISS index")
         _dense_index.add(vectors)
-        _dense_chunk_ids.extend(int(chunk.id) for chunk in chunks if chunk.id is not None)
+        _append_dense_chunk_ids(
+            [int(chunk.id) for chunk in chunks if chunk.id is not None]
+        )
         config.INDEX_DIR.mkdir(parents=True, exist_ok=True)
         _persist_dense()
 
@@ -441,7 +464,7 @@ def add_document_batch(
                     _dense_index = rebuilt_index
                 else:
                     _dense_index = None
-                _dense_chunk_ids = retained_ids
+                _set_dense_chunk_ids(retained_ids)
                 dense_changed = True
                 logger.info(
                     "Removed stale dense vectors before indexing "
@@ -454,7 +477,7 @@ def add_document_batch(
                 _dense_index = faiss.IndexFlatIP(combined_vectors.shape[1])
             faiss_started_at = perf_counter()
             _dense_index.add(combined_vectors)
-            _dense_chunk_ids.extend(chunk_ids)
+            _append_dense_chunk_ids(chunk_ids)
             logger.info(
                 "Dense batch added (documents=%d, vectors=%d, elapsed_seconds=%.3f)",
                 len(vector_updates),
@@ -504,7 +527,9 @@ def rebuild_all(session: Session) -> None:
                 index = faiss.IndexFlatIP(vectors.shape[1])
                 index.add(vectors)
                 _dense_index = index
-                _dense_chunk_ids = [int(chunk.id) for chunk in chunks]
+                _set_dense_chunk_ids(
+                    [int(chunk.id) for chunk in chunks]
+                )
                 _persist_dense()
             else:
                 _rebuild_dense(chunks)
@@ -516,33 +541,63 @@ def rebuild_all(session: Session) -> None:
 def search_dense(
     query: str, top_k: int, allowed_ids: set[int] | None = None
 ) -> list[int]:
-    if not query or top_k <= 0 or allowed_ids == set():
-        return []
+    return search_dense_many([query], top_k, allowed_ids)[0]
+
+
+def search_dense_many(
+    queries: Sequence[str],
+    top_k: int,
+    allowed_ids: set[int] | None = None,
+) -> list[list[int]]:
+    active_queries = [query for query in queries if query]
+    if not active_queries or top_k <= 0 or allowed_ids == set():
+        return [[] for _ in queries]
     with _lock:
         if _dense_index is None or _dense_index.ntotal == 0:
-            return []
-    query_vector = embed_query(query)
+            return [[] for _ in queries]
+    query_vectors = embed_queries(active_queries)
     with _lock:
         if _dense_index is None or _dense_index.ntotal == 0:
-            return []
-        search_limit = (
-            _dense_index.ntotal
-            if allowed_ids is not None
-            else min(top_k, _dense_index.ntotal)
-        )
-        scores, indexes = _dense_index.search(query_vector, search_limit)
-        return [
-            _dense_chunk_ids[index]
-            for index, score in zip(indexes[0], scores[0], strict=True)
-            if (
-                index >= 0
-                and np.isfinite(score)
-                and (
-                    allowed_ids is None
-                    or _dense_chunk_ids[index] in allowed_ids
-                )
+            return [[] for _ in queries]
+        search_params = None
+        if allowed_ids is None:
+            search_limit = min(top_k, _dense_index.ntotal)
+        else:
+            selected_positions = np.fromiter(
+                (
+                    position
+                    for chunk_id in allowed_ids
+                    if (position := _dense_positions_by_id.get(chunk_id))
+                    is not None
+                ),
+                dtype=np.int64,
             )
-        ][:top_k]
+            if selected_positions.size == 0:
+                return [[] for _ in queries]
+            search_limit = min(top_k, selected_positions.size)
+            search_params = faiss.SearchParameters()
+            search_params.sel = faiss.IDSelectorBatch(selected_positions)
+        scores, indexes = _dense_index.search(
+            query_vectors,
+            search_limit,
+            params=search_params,
+        )
+        results_by_query = []
+        for query_scores, query_indexes in zip(scores, indexes, strict=True):
+            results_by_query.append(
+                [
+                    _dense_chunk_ids[index]
+                    for index, score in zip(
+                        query_indexes, query_scores, strict=True
+                    )
+                    if index >= 0 and np.isfinite(score)
+                ]
+            )
+        results_by_active_query = iter(results_by_query)
+        return [
+            next(results_by_active_query) if query else []
+            for query in queries
+        ]
 
 
 def search_sparse(
@@ -553,20 +608,48 @@ def search_sparse(
     with _lock:
         if _bm25 is None:
             return []
-        scores = _bm25.get_scores(_tokens(query))
-        ranked_indexes = sorted(
-            (
-                index
-                for index, chunk_id in enumerate(_sparse_chunk_ids)
-                if allowed_ids is None or chunk_id in allowed_ids
-            ),
-            key=lambda index: scores[index],
-            reverse=True,
+        if allowed_ids is None:
+            eligible_indexes = np.arange(len(_sparse_chunk_ids), dtype=np.int64)
+            scores = np.asarray(_bm25.get_scores(_tokens(query)))
+        else:
+            eligible_indexes = np.fromiter(
+                (
+                    index
+                    for index, chunk_id in enumerate(_sparse_chunk_ids)
+                    if chunk_id in allowed_ids
+                ),
+                dtype=np.int64,
+            )
+            if eligible_indexes.size == 0:
+                return []
+            scores = np.asarray(
+                _bm25.get_batch_scores(
+                    _tokens(query), eligible_indexes.tolist()
+                )
+            )
+        positive_positions = np.flatnonzero(scores > 0)
+        if positive_positions.size == 0:
+            return []
+        if positive_positions.size > top_k:
+            positive_scores = scores[positive_positions]
+            cutoff = np.partition(positive_scores, -top_k)[-top_k]
+            higher_positions = positive_positions[positive_scores > cutoff]
+            tied_positions = positive_positions[positive_scores == cutoff]
+            selected_positions = np.concatenate(
+                (
+                    higher_positions,
+                    tied_positions[: top_k - higher_positions.size],
+                )
+            )
+        else:
+            selected_positions = positive_positions
+        ranked_positions = sorted(
+            selected_positions.tolist(),
+            key=lambda position: (-scores[position], eligible_indexes[position]),
         )
         return [
-            _sparse_chunk_ids[index]
-            for index in ranked_indexes[:top_k]
-            if scores[index] > 0
+            _sparse_chunk_ids[eligible_indexes[position]]
+            for position in ranked_positions
         ]
 
 

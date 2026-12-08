@@ -1,9 +1,11 @@
-import unittest
+import json
 import pickle
 import tempfile
+import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import faiss
 import numpy as np
 from sqlalchemy import inspect, text
 from sqlmodel import Session, SQLModel, create_engine, select
@@ -30,6 +32,108 @@ def _memory_engine():
     )
     SQLModel.metadata.create_all(engine)
     return engine
+
+
+class DenseBatchSearchTests(unittest.TestCase):
+    def test_batch_search_applies_faiss_filter_and_preserves_empty_queries(self):
+        index = faiss.IndexFlatIP(2)
+        index.add(
+            np.asarray(
+                [[1.0, 0.0], [0.0, 1.0], [0.7, 0.7], [-1.0, 0.0]],
+                dtype=np.float32,
+            )
+        )
+        with (
+            patch.object(indexes, "_dense_index", index),
+            patch.object(indexes, "_dense_chunk_ids", [10, 11, 12, 13]),
+            patch.object(
+                indexes,
+                "_dense_positions_by_id",
+                {10: 0, 11: 1, 12: 2, 13: 3},
+            ),
+            patch.object(
+                indexes,
+                "embed_queries",
+                return_value=np.asarray(
+                    [[1.0, 0.0], [0.0, 1.0]], dtype=np.float32
+                ),
+            ) as embed,
+        ):
+            results = indexes.search_dense_many(
+                ["first", "", "second"],
+                top_k=1,
+                allowed_ids={11, 12},
+            )
+
+        self.assertEqual(results, [[12], [], [11]])
+        embed.assert_called_once_with(["first", "second"])
+
+    def test_batch_search_without_filters_returns_top_hits_for_each_query(self):
+        index = faiss.IndexFlatIP(2)
+        index.add(
+            np.asarray(
+                [[1.0, 0.0], [0.0, 1.0], [0.7, 0.7]],
+                dtype=np.float32,
+            )
+        )
+        with (
+            patch.object(indexes, "_dense_index", index),
+            patch.object(indexes, "_dense_chunk_ids", [10, 11, 12]),
+            patch.object(
+                indexes,
+                "embed_queries",
+                return_value=np.asarray(
+                    [[1.0, 0.0], [0.0, 1.0]], dtype=np.float32
+                ),
+            ),
+        ):
+            results = indexes.search_dense_many(
+                ["first", "second"], top_k=2
+            )
+
+        self.assertEqual(results, [[10, 12], [11, 12]])
+
+
+class SparseTopKSearchTests(unittest.TestCase):
+    class FakeBM25:
+        scores = np.asarray([0.8, 0.5, 0.5, 0.0, 0.9])
+
+        def __init__(self):
+            self.full_score_calls = 0
+            self.batch_score_calls = []
+
+        def get_scores(self, tokens):
+            self.full_score_calls += 1
+            return self.scores
+
+        def get_batch_scores(self, tokens, indexes):
+            self.batch_score_calls.append(indexes)
+            return self.scores[indexes]
+
+    def test_sparse_top_k_preserves_score_order_and_stable_ties(self):
+        with (
+            patch.object(indexes, "_bm25", self.FakeBM25()),
+            patch.object(indexes, "_sparse_chunk_ids", [10, 11, 12, 13, 14]),
+        ):
+            results = indexes.search_sparse("query", top_k=3)
+
+        self.assertEqual(results, [14, 10, 11])
+
+    def test_sparse_top_k_applies_allowed_ids_before_selecting_candidates(self):
+        bm25 = self.FakeBM25()
+        with (
+            patch.object(indexes, "_bm25", bm25),
+            patch.object(indexes, "_sparse_chunk_ids", [10, 11, 12, 13, 14]),
+        ):
+            results = indexes.search_sparse(
+                "query",
+                top_k=2,
+                allowed_ids={11, 12, 14},
+            )
+
+        self.assertEqual(results, [14, 11])
+        self.assertEqual(bm25.full_score_calls, 0)
+        self.assertEqual(bm25.batch_score_calls, [[1, 2, 4]])
 
 
 class StructuralChunkingTests(unittest.TestCase):
@@ -169,12 +273,15 @@ class RerankingTests(unittest.TestCase):
                     ),
                     patch.object(
                         retrieval,
-                        "search_dense",
-                        side_effect=lambda question, top_k, allowed_ids=None: [
-                            chunk_id
-                            for chunk_id in range(1, 31)
-                            if allowed_ids is None or chunk_id in allowed_ids
-                        ][:top_k],
+                        "search_dense_many",
+                        side_effect=lambda questions, top_k, allowed_ids=None: [
+                            [
+                                chunk_id
+                                for chunk_id in range(1, 31)
+                                if allowed_ids is None or chunk_id in allowed_ids
+                            ][:top_k]
+                            for _ in questions
+                        ],
                     ),
                     patch.object(
                         retrieval,
@@ -206,9 +313,13 @@ class RerankingTests(unittest.TestCase):
                         session, "historical question", "en"
                     )
 
-                self.assertEqual(len(mock_rerank.call_args.args[1]), 25)
+                self.assertEqual(
+                    len(mock_rerank.call_args.args[1]), config.FUSED_TOP_K
+                )
                 self.assertEqual(len(mock_generate.call_args.args[2].split("\n\n")), 5)
-                self.assertEqual(len(response.retrieval.fused), 25)
+                self.assertEqual(
+                    len(response.retrieval.fused), config.FUSED_TOP_K
+                )
                 self.assertEqual(len(response.retrieval.reranked), 5)
                 self.assertEqual(len(response.retrieval.chunk_ids), 5)
                 self.assertEqual(response.used_chunk_ids, [1, 30])
@@ -255,8 +366,8 @@ class RerankingTests(unittest.TestCase):
                     ),
                     patch.object(
                         retrieval,
-                        "search_dense",
-                        return_value=[chunk_id],
+                        "search_dense_many",
+                        return_value=[[chunk_id]],
                     ) as dense_search,
                     patch.object(
                         retrieval,
@@ -303,10 +414,9 @@ class RerankingTests(unittest.TestCase):
 
 
 class CrossLanguageRetrievalTests(unittest.TestCase):
-    def test_sanskrit_rewrite_retrieves_source_and_answer_keeps_user_language(self):
+    def test_named_source_scope_skips_slow_rewrite_and_keeps_answer_language(self):
         engine = _memory_engine()
         question = "भगवद्गीता 2.47 में कर्म और फल के बारे में क्या कहा गया है?"
-        sanskrit_query = "karmaṇyevādhikāras te mā phaleṣu kadācana 06024047a"
         try:
             with Session(engine) as session:
                 session.add_all(
@@ -352,21 +462,36 @@ class CrossLanguageRetrievalTests(unittest.TestCase):
                 session.commit()
 
                 def search(query, top_k, allowed_ids=None):
-                    return [2] if query == question else [1]
+                    candidates = (
+                        [min(allowed_ids)]
+                        if allowed_ids
+                        else ([2] if query == question else [1])
+                    )
+                    if allowed_ids is not None:
+                        candidates = [
+                            chunk_id
+                            for chunk_id in candidates
+                            if chunk_id in allowed_ids
+                        ]
+                    return candidates
 
                 with (
                     patch.object(retrieval, "_detect_language", return_value="hi"),
+                    patch.object(retrieval, "rewrite_query_for_sanskrit") as rewrite,
                     patch.object(
                         retrieval,
-                        "rewrite_query_for_sanskrit",
-                        return_value=sanskrit_query,
-                    ) as rewrite,
-                    patch.object(retrieval, "search_dense", side_effect=search) as dense,
+                        "search_dense_many",
+                        side_effect=lambda queries, top_k, allowed_ids=None: [
+                            search(query, top_k, allowed_ids) for query in queries
+                        ],
+                    ) as dense,
                     patch.object(retrieval, "search_sparse", side_effect=search) as sparse,
                     patch.object(
                         retrieval,
                         "rerank",
-                        side_effect=lambda query, chunks, top_k: [(1, 0.9)],
+                        side_effect=lambda query, chunks, top_k: [
+                            (chunks[0].id, 0.9)
+                        ],
                     ) as rerank_mock,
                     patch.object(
                         retrieval,
@@ -379,26 +504,19 @@ class CrossLanguageRetrievalTests(unittest.TestCase):
                 ):
                     response = retrieval.answer_query(session, question, "Hindi")
 
-                rewrite.assert_called_once_with(question, "Hindi")
-                self.assertEqual(
-                    [call.args[0] for call in dense.call_args_list],
-                    [question, sanskrit_query],
-                )
-                self.assertEqual(
-                    [call.args[0] for call in sparse.call_args_list],
-                    [question, sanskrit_query],
-                )
-                self.assertEqual(
-                    [call.args[0] for call in rerank_mock.call_args_list],
-                    [question, sanskrit_query],
-                )
+                rewrite.assert_not_called()
+                self.assertEqual(dense.call_args.args[0], [question])
+                self.assertEqual([call.args[0] for call in sparse.call_args_list], [question])
+                self.assertEqual(dense.call_args.args[2], {1})
+                rerank_mock.assert_called_once()
+                self.assertEqual(rerank_mock.call_args.args[0], question)
                 self.assertEqual(generate.call_args.args[:2], (question, "Hindi"))
                 self.assertEqual(response.used_chunk_ids, [1])
                 self.assertEqual(response.citations[0].title, "Bhagavad Gita source")
         finally:
             engine.dispose()
 
-    def test_english_hindi_and_marathi_queries_use_the_source_query(self):
+    def test_english_hindi_and_marathi_queries_skip_sanskrit_rewrite(self):
         engine = _memory_engine()
         cases = [
             ("en", "English"),
@@ -455,12 +573,20 @@ class CrossLanguageRetrievalTests(unittest.TestCase):
                         "rewrite_query_for_sanskrit",
                         side_effect=lambda question, language: f"IAST {language}",
                     ) as rewrite,
-                    patch.object(retrieval, "search_dense", side_effect=search),
+                    patch.object(
+                        retrieval,
+                        "search_dense_many",
+                        side_effect=lambda queries, top_k, allowed_ids=None: [
+                            search(query, top_k, allowed_ids) for query in queries
+                        ],
+                    ) as dense,
                     patch.object(retrieval, "search_sparse", side_effect=search),
                     patch.object(
                         retrieval,
                         "rerank",
-                        side_effect=lambda query, chunks, top_k: [(1, 0.9)],
+                        side_effect=lambda query, chunks, top_k: [
+                            (chunks[0].id, 0.9)
+                        ],
                     ) as rerank_mock,
                     patch.object(
                         retrieval,
@@ -474,16 +600,19 @@ class CrossLanguageRetrievalTests(unittest.TestCase):
                     for question, (_, answer_language) in questions.items():
                         retrieval.answer_query(session, question, answer_language)
 
-                self.assertEqual(rewrite.call_count, 3)
+                rewrite.assert_not_called()
+                self.assertEqual(dense.call_count, 3)
+                self.assertEqual(
+                    [call.args[0] for call in dense.call_args_list],
+                    [["question-en"], ["question-hi"], ["question-mr"]],
+                )
+                self.assertEqual(rerank_mock.call_count, 3)
                 self.assertEqual(
                     [call.args[0] for call in rerank_mock.call_args_list],
                     [
                         "question-en",
-                        "IAST English",
                         "question-hi",
-                        "IAST Hindi",
                         "question-mr",
-                        "IAST Marathi",
                     ],
                 )
                 self.assertEqual(
@@ -497,15 +626,248 @@ class CrossLanguageRetrievalTests(unittest.TestCase):
         finally:
             engine.dispose()
 
+    def test_poor_cross_language_retrieval_rewrites_for_structured_sanskrit(self):
+        engine = _memory_engine()
+        question = "Which bow slipped from Arjuna's hand?"
+        try:
+            with Session(engine) as session:
+                session.add(
+                    Document(
+                        id="gita",
+                        title="Bhagavad Gita source",
+                        filename="MBh06.txt",
+                        file_type=".txt",
+                        language="unknown",
+                    )
+                )
+                chunk = Chunk(
+                    id=1,
+                    document_id="gita",
+                    chunk_index=0,
+                    text="06023030a गाण्डीवं स्रंसते हस्तात्",
+                    page_start=1,
+                    page_end=1,
+                    language="unknown",
+                    line_id="06023030a",
+                    line_ids=["06023030a"],
+                )
+                session.add(chunk)
+                session.commit()
+
+                with (
+                    patch.object(
+                        retrieval, "_detect_language", return_value="en"
+                    ),
+                    patch.object(
+                        retrieval,
+                        "rewrite_query_for_sanskrit",
+                        return_value=["gāṇḍīvam hasta", "गाण्डीवं हस्तात्"],
+                    ) as rewrite,
+                    patch.object(
+                        retrieval,
+                        "search_dense_many",
+                        side_effect=lambda queries, top_k, allowed_ids=None: (
+                            [[]]
+                            if queries == [question]
+                            else [[chunk.id] for _ in queries]
+                        ),
+                    ) as dense,
+                    patch.object(
+                        retrieval,
+                        "search_sparse",
+                        side_effect=lambda query, top_k, allowed_ids=None: (
+                            [] if query == question else [chunk.id]
+                        ),
+                    ) as sparse,
+                    patch.object(
+                        retrieval,
+                        "rerank",
+                        return_value=[(chunk.id, 0.9)],
+                    ),
+                    patch.object(
+                        retrieval,
+                        "generate_answer",
+                        return_value=GeneratedAnswer(
+                            "Arjuna's bow was Gandiva.", [chunk.id]
+                        ),
+                    ),
+                ):
+                    response = retrieval.answer_query(session, question, "English")
+
+                rewrite.assert_called_once_with(question, "English")
+                self.assertEqual(dense.call_count, 2)
+                self.assertEqual(
+                    dense.call_args_list[1].args[0],
+                    ["gāṇḍīvam hasta", "गाण्डीवं हस्तात्"],
+                )
+                self.assertEqual(sparse.call_count, 3)
+                self.assertEqual(response.used_chunk_ids, [chunk.id])
+        finally:
+            engine.dispose()
+
+
+class StructuredNarratorQuestionTests(unittest.TestCase):
+    def test_gita_narrator_answer_is_generated_from_retrieved_speaker_evidence(self):
+        engine = _memory_engine()
+        cases = [
+            (
+                "Who narrates the events to Dhritarashtra?",
+                "English",
+                "Sanjaya narrates the Bhagavad Gita to Dhritarashtra.",
+            ),
+            (
+                "Who narrates the Bhagavad Gita to Dhritarashtra?",
+                "English",
+                "Sanjaya narrates the Bhagavad Gita to Dhritarashtra.",
+            ),
+            (
+                "भगवद्गीता को धृतराष्ट्र को कौन सुनाता है?",
+                "Hindi",
+                "धृतराष्ट्र को भगवद्गीता संजय सुनाते हैं।",
+            ),
+            (
+                "भगवद्गीता धृतराष्ट्राला कोण सांगतो?",
+                "Marathi",
+                "धृतराष्ट्राला भगवद्गीता संजय सांगतात।",
+            ),
+        ]
+        try:
+            with Session(engine) as session:
+                session.add(
+                    Document(
+                        id="gita",
+                        title="Bhagavad Gita source",
+                        filename="MBh06.txt",
+                        file_type=".txt",
+                        language="unknown",
+                    )
+                )
+                session.add_all(
+                    [
+                        Chunk(
+                            id=58926,
+                            document_id="gita",
+                            chunk_index=1559,
+                            text="06023001  धृतराष्ट्र उवाच",
+                            page_start=1,
+                            page_end=1,
+                            language="unknown",
+                            line_id="06022022c",
+                            line_ids=["06022022c"],
+                        ),
+                        Chunk(
+                            id=58928,
+                            document_id="gita",
+                            chunk_index=1561,
+                            text=(
+                                "06023001c मामकाः पाण्डवाश्चैव किमकुर्वत संजय "
+                                "06023002  संजय उवाच"
+                            ),
+                            page_start=1,
+                            page_end=1,
+                            language="unknown",
+                            line_id="06023001c",
+                            line_ids=["06023001c"],
+                        ),
+                    ]
+                )
+                session.commit()
+
+                with (
+                    patch.object(
+                        retrieval, "rewrite_query_for_sanskrit"
+                    ) as rewrite,
+                    patch.object(
+                        retrieval, "search_dense_many"
+                    ) as dense,
+                    patch.object(retrieval, "search_sparse") as sparse,
+                    patch.object(
+                        retrieval,
+                        "rerank",
+                        side_effect=lambda query, chunks, top_k: [
+                            (chunk.id, 0.02) for chunk in chunks[:top_k]
+                        ],
+                    ) as rerank_mock,
+                    patch.object(
+                        retrieval,
+                        "generate_answer",
+                        side_effect=[
+                            GeneratedAnswer(expected_answer, [58926, 58928])
+                            for _, _, expected_answer in cases
+                        ],
+                    ) as generate,
+                ):
+                    for question, language, expected_answer in cases:
+                        response = retrieval.answer_query(
+                            session, question, language
+                        )
+
+                        self.assertEqual(response.answer, expected_answer)
+                        self.assertEqual(
+                            set(response.used_chunk_ids), {58926, 58928}
+                        )
+                        self.assertEqual(
+                            {citation.chunk_db_id for citation in response.citations},
+                            {58926, 58928},
+                        )
+
+                    self.assertEqual(generate.call_count, len(cases))
+                    rewrite.assert_not_called()
+                    dense.assert_not_called()
+                    sparse.assert_not_called()
+                    self.assertEqual(rerank_mock.call_count, len(cases))
+                    for call in generate.call_args_list:
+                        self.assertIn("संजय उवाच", call.args[2])
+                        self.assertIn("धृतराष्ट्र उवाच", call.args[2])
+                        self.assertIn("chunk_db_id=58926", call.args[2])
+                        self.assertIn("chunk_db_id=58928", call.args[2])
+                    for call in rerank_mock.call_args_list:
+                        self.assertEqual(
+                            {chunk.id for chunk in call.args[1]}, {58926, 58928}
+                        )
+        finally:
+            engine.dispose()
+
 
 class SanskritQueryRewriteTests(unittest.TestCase):
-    def test_rewrite_uses_gemini_json_and_validates_query(self):
+    def test_ollama_request_uses_configured_chat_model_and_json_mode(self):
+        response = Mock()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=None)
+        response.read.return_value = b'{"message":{"content":"{\\"answer\\":\\"ok\\"}"}}'
+        with patch.object(llm, "urlopen", return_value=response) as open_url:
+            content = llm._generate_ollama_content("System", "Question")
+
+        request = open_url.call_args.args[0]
+        payload = json.loads(request.data)
+        self.assertEqual(content, '{"answer":"ok"}')
+        self.assertEqual(request.full_url, f"{config.OLLAMA_BASE_URL}/api/chat")
+        self.assertEqual(payload["model"], config.OLLAMA_MODEL)
+        self.assertEqual(payload["format"], "json")
+        self.assertFalse(payload["stream"])
+        self.assertEqual(payload["keep_alive"], config.OLLAMA_KEEP_ALIVE)
+        self.assertEqual(
+            payload["options"],
+            {
+                "num_predict": config.OLLAMA_NUM_PREDICT,
+                "num_thread": config.OLLAMA_NUM_THREAD,
+                "temperature": 0,
+            },
+        )
+        self.assertEqual(open_url.call_args.kwargs["timeout"], config.OLLAMA_TIMEOUT_SECONDS)
+
+    def test_rewrite_falls_back_to_gemini_json_and_validates_query(self):
         response = Mock(text='{"queries":["Hanumān Sītā", "Laṅkā Sundarakāṇḍa"]}')
         client = Mock()
         client.models.generate_content.return_value = response
         with (
             patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"}),
             patch.object(llm.genai, "Client", return_value=client),
+            patch.object(
+                llm,
+                "_generate_ollama_content",
+                side_effect=ConnectionError("Ollama is unavailable"),
+            ),
         ):
             query = llm.rewrite_query_for_sanskrit(
                 "What does Hanuman do in Lanka?", "English"
@@ -517,11 +879,42 @@ class SanskritQueryRewriteTests(unittest.TestCase):
         self.assertIn("Input language: English", call.kwargs["contents"])
         self.assertEqual(call.kwargs["config"].response_mime_type, "application/json")
         self.assertIn(
-            "Translate the topic,", call.kwargs["config"].system_instruction
+            "Translate the topic, actions",
+            call.kwargs["config"].system_instruction,
         )
         self.assertIn(
             "pitur niyogam", call.kwargs["config"].system_instruction
         )
+
+    def test_english_only_local_rewrite_is_rejected_before_gemini_fallback(self):
+        response = Mock(
+            text=(
+                '{"queries":["gāṇḍīvaṃ sraṃsate hastāt",'
+                '"अर्जुन गाण्डीवं स्रंसते हस्तात्"]}'
+            )
+        )
+        client = Mock()
+        client.models.generate_content.return_value = response
+        with (
+            patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"}),
+            patch.object(llm.genai, "Client", return_value=client),
+            patch.object(
+                llm,
+                "_generate_ollama_content",
+                return_value=json.dumps(
+                    {"queries": ["Arjuna's bow", "slipped from hand"]}
+                ),
+            ),
+        ):
+            queries = llm.rewrite_query_for_sanskrit(
+                "Which bow slipped from Arjuna's hand?", "English"
+            )
+
+        self.assertEqual(
+            queries,
+            ["gāṇḍīvaṃ sraṃsate hastāt", "अर्जुन गाण्डीवं स्रंसते हस्तात्"],
+        )
+        client.models.generate_content.assert_called_once()
 
     def test_transient_gemini_overload_is_retried(self):
         class TemporaryOverload(Exception):
@@ -552,11 +945,134 @@ class SanskritQueryRewriteTests(unittest.TestCase):
             patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"}),
             patch.object(llm.genai, "Client", return_value=client),
             patch.object(llm.time, "sleep"),
+            patch.object(
+                llm,
+                "_generate_ollama_content",
+                side_effect=ConnectionError("Ollama is unavailable"),
+            ),
             self.assertRaisesRegex(RuntimeError, "Gemini answer generation failed"),
         ):
             llm.generate_answer("Question", "English", "Evidence")
 
         self.assertEqual(client.models.generate_content.call_count, 3)
+
+    def test_answer_uses_ollama_without_calling_gemini_when_it_succeeds(self):
+        response = (
+            '{"answer":"Grounded answer","citations":[{"chunk_db_id":12}]}'
+        )
+        with (
+            patch.dict("os.environ", {"GEMINI_API_KEY": ""}),
+            patch.object(llm, "_generate_ollama_content", return_value=response),
+            patch.object(llm.genai, "Client") as gemini_client,
+        ):
+            generated = llm.generate_answer("Question", "English", "Evidence")
+
+        self.assertEqual(
+            generated,
+            GeneratedAnswer(answer="Grounded answer", cited_chunk_ids=[12]),
+        )
+        gemini_client.assert_not_called()
+
+    def test_invalid_ollama_json_falls_back_to_gemini(self):
+        response = Mock(
+            text='{"answer":"Fallback answer","citations":[{"chunk_db_id":18}]}'
+        )
+        client = Mock()
+        client.models.generate_content.return_value = response
+        with (
+            patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"}),
+            patch.object(llm.genai, "Client", return_value=client),
+            patch.object(llm, "_generate_ollama_content", return_value="not json"),
+        ):
+            generated = llm.generate_answer("Question", "English", "Evidence")
+
+        self.assertEqual(
+            generated,
+            GeneratedAnswer(answer="Fallback answer", cited_chunk_ids=[18]),
+        )
+        self.assertEqual(client.models.generate_content.call_count, 1)
+
+    def test_ollama_abstention_uses_gemini_even_when_it_cites_evidence(self):
+        response = Mock(
+            text=(
+                '{"answer":"This cannot be verified.",'
+                '"citations":[{"chunk_db_id":12}]}'
+            )
+        )
+        client = Mock()
+        client.models.generate_content.return_value = response
+        ollama_response = (
+            '{"answer":"This cannot be verified.",'
+            '"citations":[{"chunk_db_id":12}]}'
+        )
+        context = (
+            "[chunk_db_id=12 | doc=Bhagavad Gita | page=1]\n"
+            "06023030a गाण्डीवं स्रंसते हस्तात्"
+        )
+        with (
+            patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"}),
+            patch.object(llm.genai, "Client", return_value=client),
+            patch.object(
+                llm, "_generate_ollama_content", return_value=ollama_response
+            ),
+        ):
+            generated = llm.generate_answer(
+                "Which bow slipped from Arjuna's hand?",
+                "English",
+                context,
+            )
+
+        self.assertEqual(generated.cited_chunk_ids, [12])
+        self.assertIn(
+            "3-4 complete sentences",
+            client.models.generate_content.call_args.kwargs["contents"],
+        )
+        system_instruction = client.models.generate_content.call_args.kwargs[
+            "config"
+        ].system_instruction
+        self.assertIn(
+            "Put chunk IDs only in the JSON citations array",
+            system_instruction,
+        )
+
+    def test_short_ollama_answer_uses_gemini_when_evidence_is_available(self):
+        response = Mock(
+            text=(
+                '{"answer":"Sanjaya narrates the events to Dhritarashtra. '
+                'Dhritarashtra addresses his question to Sanjaya. The following '
+                'speaker marker identifies Sanjaya as the respondent.",'
+                '"citations":[{"chunk_db_id":12}]}'
+            )
+        )
+        client = Mock()
+        client.models.generate_content.return_value = response
+        context = (
+            "[chunk_db_id=12 | doc=Bhagavad Gita | page=1]\n"
+            "धृतराष्ट्र उवाच ... किमकुर्वत संजय\nसंजय उवाच"
+        )
+        with (
+            patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"}),
+            patch.object(llm.genai, "Client", return_value=client),
+            patch.object(
+                llm,
+                "_generate_ollama_content",
+                return_value=(
+                    '{"answer":"Sanjaya narrates the events.",'
+                    '"citations":[{"chunk_db_id":12}]}'
+                ),
+            ),
+        ):
+            generated = llm.generate_answer(
+                "Who narrates the events?",
+                "English",
+                context,
+            )
+
+        self.assertEqual(
+            generated.answer.count("."),
+            3,
+        )
+        client.models.generate_content.assert_called_once()
 
 
 class QueryRequestFilterTests(unittest.TestCase):
@@ -667,14 +1183,18 @@ class SanskritInputTests(unittest.TestCase):
                 session.refresh(chunk)
                 searched_queries = []
 
-                def search(query, top_k, allowed_ids=None):
+                def search_many(queries, top_k, allowed_ids=None):
+                    searched_queries.extend(queries)
+                    return [[chunk.id] for _ in queries]
+
+                def sparse_search(query, top_k, allowed_ids=None):
                     searched_queries.append(query)
                     return [chunk.id]
 
                 with (
                     patch.object(retrieval, "rewrite_query_for_sanskrit", return_value=None),
-                    patch.object(retrieval, "search_dense", side_effect=search),
-                    patch.object(retrieval, "search_sparse", side_effect=search),
+                    patch.object(retrieval, "search_dense_many", side_effect=search_many),
+                    patch.object(retrieval, "search_sparse", side_effect=sparse_search),
                     patch.object(retrieval, "rerank", return_value=[(chunk.id, 0.9)]),
                     patch.object(
                         retrieval,

@@ -7,6 +7,7 @@ import {
   Check,
   ChevronDown,
   CircleHelp,
+  Clock,
   Copy,
   FileText,
   FlaskConical,
@@ -33,6 +34,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatMarkdown } from "@/components/chat-markdown";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import {
   api,
@@ -105,6 +107,18 @@ function formatTime(timestamp: number) {
     month: "short",
     day: "numeric",
   }).format(timestamp);
+}
+
+function formatDuration(ms: number) {
+  const safeMs = Math.max(0, ms);
+  if (safeMs < 1000) return `${Math.round(safeMs)}ms`;
+  if (safeMs < 60_000) {
+    const seconds = safeMs / 1000;
+    return `${seconds < 10 ? seconds.toFixed(2) : seconds.toFixed(1)}s`;
+  }
+  const minutes = Math.floor(safeMs / 60_000);
+  const remainingSeconds = (safeMs % 60_000) / 1000;
+  return `${minutes}m ${remainingSeconds.toFixed(1)}s`;
 }
 
 function Logo() {
@@ -322,8 +336,11 @@ function SourceCard({
           <small>{source.languageScript} <span>·</span> {source.pageSection}</small>
         </span>
         {source.relevanceScore !== undefined && (
-          <span className="itihasa-source-score">
-            {source.relevanceScore.toFixed(2)} <small>reranker score</small>
+          <span
+            className="itihasa-source-score"
+            title="Raw reranker ranking score; this is not answer confidence."
+          >
+            {source.relevanceScore.toPrecision(3)} <small>ranking score</small>
           </span>
         )}
         <ChevronDown size={16} className="itihasa-source-chevron" />
@@ -401,6 +418,25 @@ function MessageItem({
   onFeedback: (value: "up" | "down") => void;
   onCitation: (messageId: string, sourceId: string) => void;
 }) {
+  const isInFlight =
+    message.role === "assistant" &&
+    (message.status === "pending" ||
+      message.status === "uploading" ||
+      message.status === "indexing" ||
+      message.status === "querying");
+  const [liveElapsedMs, setLiveElapsedMs] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!isInFlight) {
+      setLiveElapsedMs(null);
+      return;
+    }
+    const tick = () => setLiveElapsedMs(Math.max(0, Date.now() - message.timestamp));
+    tick();
+    const interval = window.setInterval(tick, 100);
+    return () => window.clearInterval(interval);
+  }, [isInFlight, message.timestamp]);
+
   if (message.role === "user") {
     return (
       <article className="itihasa-user-message">
@@ -420,12 +456,26 @@ function MessageItem({
     );
   }
 
+  const displayDurationMs =
+    typeof message.responseTimeMs === "number"
+      ? message.responseTimeMs
+      : liveElapsedMs;
+
   return (
     <article className="itihasa-assistant-message">
       <div className="itihasa-assistant-heading">
         <span className="itihasa-assistant-avatar"><Sparkles size={15} /></span>
         <strong>Itihasa AI</strong>
         <span className="itihasa-answer-language">Answer in {message.language}</span>
+        {typeof displayDurationMs === "number" && (
+          <span
+            className={`itihasa-response-time ${isInFlight ? "is-live" : ""}`}
+            title="Time from question asked to response received"
+          >
+            <Clock size={11} />
+            {formatDuration(displayDurationMs)}
+          </span>
+        )}
         {message.status !== "completed" &&
           message.status !== "failed" &&
           message.status !== "stopped" && (
@@ -847,6 +897,10 @@ function SettingsView({ onClear }: { onClear: () => void }) {
       <h1>Your workspace.</h1>
       <p className="itihasa-secondary-intro">Conversation history and saved-chat preferences are stored locally in this browser.</p>
       <div className="itihasa-settings-card">
+        <div><strong>Appearance</strong><p>Switch smoothly between light parchment and dark slate themes.</p></div>
+        <ThemeToggle showLabel />
+      </div>
+      <div className="itihasa-settings-card">
         <div><strong>Clear local chat history</strong><p>Remove all conversations saved in this browser. This cannot be undone.</p></div>
         <Button className="itihasa-clear-button" onClick={onClear}>Clear history</Button>
       </div>
@@ -1014,6 +1068,7 @@ export default function WorkspacePage() {
       const controller = new AbortController();
       activeGeneration.current?.controller.abort();
       activeGeneration.current = { conversationId, messageId, controller };
+      const startedAt = performance.now();
       let uploadedDocument: ApiDocument | undefined;
       try {
         if (file) {
@@ -1095,6 +1150,7 @@ export default function WorkspacePage() {
           status: "completed",
           errorDetails: undefined,
           progressDetail: undefined,
+          responseTimeMs: Math.round(performance.now() - startedAt),
         }));
       } catch (error) {
         if (!controller.signal.aborted) {
@@ -1103,6 +1159,7 @@ export default function WorkspacePage() {
             status: "failed",
             errorDetails: apiErrorMessage(error),
             progressDetail: undefined,
+            responseTimeMs: Math.round(performance.now() - startedAt),
           }));
         }
       } finally {
@@ -1178,6 +1235,7 @@ export default function WorkspacePage() {
     updateMessage(active.conversationId, active.messageId, (message) => ({
       ...message,
       status: "stopped",
+      responseTimeMs: Math.max(0, Date.now() - message.timestamp),
     }));
     activeGeneration.current = null;
     showToast("Stopped waiting for the response. Uploaded documents may continue indexing.");
@@ -1281,7 +1339,9 @@ export default function WorkspacePage() {
       content: "",
       status: "querying",
       sources: [],
+      timestamp: Date.now(),
       errorDetails: undefined,
+      responseTimeMs: undefined,
     }));
     shouldPinToBottom.current = true;
     void executeQuery(
@@ -1369,10 +1429,14 @@ export default function WorkspacePage() {
           {view === "chat" ? (
             <div className="itihasa-header-actions">
               <LanguageSelect language={language} onChange={setLanguage} />
+              <ThemeToggle />
               <IconButton label="Start a new chat" onClick={newChat}><MessageSquarePlus size={17} /></IconButton>
             </div>
           ) : (
-            <IconButton label="Back to chat" onClick={newChat}><MessageSquarePlus size={17} /></IconButton>
+            <div className="itihasa-header-actions">
+              <ThemeToggle />
+              <IconButton label="Back to chat" onClick={newChat}><MessageSquarePlus size={17} /></IconButton>
+            </div>
           )}
         </header>
 

@@ -11,6 +11,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { api, type ApiDocument, type ApiHealth } from "@/lib/api";
+import { ThemeToggle } from "@/components/theme-toggle";
 
 export default function LandingPage() {
   const [health, setHealth] = useState<ApiHealth | null>(null);
@@ -53,23 +54,26 @@ export default function LandingPage() {
           <span className="brand-mark"><BookOpen /></span>
           <span>Itihasa <em>AI</em></span>
         </Link>
-        <div className={`landing-links ${menuOpen ? "is-open" : ""}`}>
-          <a href="#why" onClick={() => setMenuOpen(false)}>Why Itihasa</a>
-          <a href="#how" onClick={() => setMenuOpen(false)}>How it works</a>
-          <Link href="/auth/sign-in" onClick={() => setMenuOpen(false)}>Sign in</Link>
-          <Link href="/auth/sign-up" className="nav-cta" onClick={() => setMenuOpen(false)}>
-            Start researching <ArrowRight data-icon="inline-end" />
-          </Link>
+        <div className="landing-nav-actions">
+          <div className={`landing-links ${menuOpen ? "is-open" : ""}`}>
+            <a href="#why" onClick={() => setMenuOpen(false)}>Why Itihasa</a>
+            <a href="#how" onClick={() => setMenuOpen(false)}>How it works</a>
+            <Link href="/auth/sign-in" onClick={() => setMenuOpen(false)}>Sign in</Link>
+            <Link href="/auth/sign-up" className="nav-cta" onClick={() => setMenuOpen(false)}>
+              Start researching <ArrowRight data-icon="inline-end" />
+            </Link>
+          </div>
+          <ThemeToggle />
+          <button
+            aria-expanded={menuOpen}
+            aria-label={menuOpen ? "Close menu" : "Open menu"}
+            className="landing-menu"
+            onClick={() => setMenuOpen((open) => !open)}
+            type="button"
+          >
+            <Menu />
+          </button>
         </div>
-        <button
-          aria-expanded={menuOpen}
-          aria-label={menuOpen ? "Close menu" : "Open menu"}
-          className="landing-menu"
-          onClick={() => setMenuOpen((open) => !open)}
-          type="button"
-        >
-          <Menu />
-        </button>
       </nav>
 
       <section className="hero-section">

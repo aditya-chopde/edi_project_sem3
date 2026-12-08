@@ -43,6 +43,7 @@ export type ChatMessage = {
   language: ResponseLanguage;
   errorDetails?: string;
   progressDetail?: string;
+  responseTimeMs?: number;
   attachment?: ChatAttachment;
   feedback?: "up" | "down";
 };

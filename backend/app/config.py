@@ -54,7 +54,7 @@ RERANKER_MODEL = os.getenv(
     "ITIHASA_RERANKER_MODEL", "BAAI/bge-reranker-v2-m3"
 )
 RERANKER_DEVICE = os.getenv("ITIHASA_RERANKER_DEVICE", "auto")
-RERANKER_MAX_LENGTH = int(os.getenv("ITIHASA_RERANKER_MAX_LENGTH", "768"))
+RERANKER_MAX_LENGTH = int(os.getenv("ITIHASA_RERANKER_MAX_LENGTH", "512"))
 RERANKER_BATCH_SIZE = int(os.getenv("ITIHASA_RERANKER_BATCH_SIZE", "8"))
 OCR_DPI = 300
 OCR_LANGS = os.getenv("TESSERACT_LANGS", "eng+hin+mar")
@@ -67,10 +67,26 @@ INDEX_QUEUE_MAX_DOCUMENTS = 32
 INGESTION_QUEUE_MAX_DOCUMENTS = 32
 DENSE_TOP_K = 30
 SPARSE_TOP_K = 30
-FUSED_TOP_K = 25
+FUSED_TOP_K = 10
 RERANKED_TOP_K = 5
 RRF_K = 60
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+OLLAMA_BASE_URL = os.getenv(
+    "OLLAMA_BASE_URL", "http://127.0.0.1:11434"
+).rstrip("/")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5-coder:7b")
+OLLAMA_TIMEOUT_SECONDS = float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "30"))
+if OLLAMA_TIMEOUT_SECONDS <= 0:
+    raise ValueError("OLLAMA_TIMEOUT_SECONDS must be greater than zero")
+OLLAMA_KEEP_ALIVE = os.getenv("ITIHASA_OLLAMA_KEEP_ALIVE", "15m").strip()
+if not OLLAMA_KEEP_ALIVE:
+    raise ValueError("ITIHASA_OLLAMA_KEEP_ALIVE must not be empty")
+OLLAMA_NUM_PREDICT = int(os.getenv("ITIHASA_OLLAMA_NUM_PREDICT", "160"))
+if OLLAMA_NUM_PREDICT < 1:
+    raise ValueError("ITIHASA_OLLAMA_NUM_PREDICT must be at least one")
+OLLAMA_NUM_THREAD = int(os.getenv("ITIHASA_OLLAMA_NUM_THREAD", "8"))
+if OLLAMA_NUM_THREAD < 1:
+    raise ValueError("ITIHASA_OLLAMA_NUM_THREAD must be at least one")
 CORS_ORIGINS = [
     origin.strip()
     for origin in os.getenv(

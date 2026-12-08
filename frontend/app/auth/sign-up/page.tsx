@@ -2,6 +2,7 @@
 
 import Link from 'next/link'
 import { ArrowLeft, ArrowRight, BookOpen } from 'lucide-react'
+import { ThemeToggle } from '@/components/theme-toggle'
 
 export default function SignUpPage() {
   return (
@@ -23,7 +24,10 @@ export default function SignUpPage() {
         </div>
       </div>
       <section className="auth-panel">
-        <Link href="/" className="back-link"><ArrowLeft data-icon="inline-start" /> Back to home</Link>
+        <div className="auth-panel-top">
+          <Link href="/" className="back-link"><ArrowLeft data-icon="inline-start" /> Back to home</Link>
+          <ThemeToggle />
+        </div>
         <div className="auth-form-wrap">
           <div className="eyebrow accent-label">GET STARTED</div>
           <h2>Create your account</h2>

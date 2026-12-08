@@ -1,8 +1,11 @@
 import json
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass
+from typing import Callable, TypeVar
+from urllib.request import Request, urlopen
 
 from google import genai
 from google.genai import types
@@ -12,6 +15,8 @@ from app import config
 logger = logging.getLogger(__name__)
 _GEMINI_RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 _GEMINI_MAX_ATTEMPTS = 3
+_ResponseT = TypeVar("_ResponseT")
+_SANSKRIT_IAST_MARKERS = set("āīūṛṝḷṃḥṅñṭḍṇśṣ")
 
 
 def _gemini_status_code(error: Exception) -> int | None:
@@ -32,10 +37,21 @@ SYSTEM_PROMPT = """You are an Indian historical information assistant. Answer us
 historical evidence. Answer in the user's selected language. Do not invent facts, dates
 or events. If the context is insufficient, say the answer cannot be verified. Cite
 every factual claim using the exact chunk_db_id values shown with the supporting passage.
-Never omit citations when a passage supports the answer. Preserve historical names. If sources
-disagree, explain the disagreement. Source passages may be Sanskrit in Devanagari or
-IAST transliteration: translate their meaning into the selected answer language when the
-passage supports it. Do not refuse solely because the source and answer languages differ.
+Put chunk IDs only in the JSON citations array; never add raw chunk IDs to the answer prose.
+When the evidence supports an answer, explain it in 3-4 complete sentences rather than
+giving only a one-line response. First answer directly, then translate or explain the
+relevant source passage and connect it to the answer. Keep every detail grounded in the
+retrieved passages. Never omit citations when a passage supports the answer. A person
+merely mentioned in a passage is not necessarily its speaker or narrator; identify roles
+only when the passage explicitly supports them. In Sanskrit dialogue, a marker such as
+"संजय उवाच" names the speaker; use the marker together with the surrounding exchange, not
+a participant mentioned in the dialogue. When an answer depends on connecting multiple
+passages, cite each passage that establishes the link. If no retrieved passage supports the
+specific fact asked, abstain instead of guessing from general knowledge. Preserve historical
+names. If sources disagree, explain the disagreement. Source passages may be Sanskrit in
+Devanagari or IAST transliteration: translate their meaning into the selected answer
+language when the passage supports it. Do not refuse solely because the source and answer
+languages differ.
 Return STRICT JSON:
 {answer, citations:[{chunk_db_id, claim}]}"""
 
@@ -43,12 +59,15 @@ SANSKRIT_RETRIEVAL_PROMPT = """Rewrite the user's question as two concise search
 whose source text is Sanskrit, often written in Latin IAST transliteration and sometimes
 in Devanagari. The user may ask in English, Hindi, Marathi, or Sanskrit. When the user
 already asks in Sanskrit, preserve their Sanskrit terms and produce useful source variants.
-Translate the topic,
-actions, and reason words into Sanskrit retrieval terms; do not merely transliterate the
-names and book title. Make the first query focus on the named work and people. Make the
-second focus on the action, cause, and source phrases that might express it. Keep each
-query short and specific; avoid generic lists of loosely related words. Include key names
-and concepts in IAST, plus Devanagari when confident. Preserve explicit references.
+Translate the topic, actions, and reason words into Sanskrit retrieval terms; do not
+return English-only paraphrases or merely transliterate the names and book title. Every
+query must contain Sanskrit terms in Devanagari or IAST with diacritics. Prefer one
+Devanagari query and one IAST query, and include the source phrase that directly expresses
+the requested fact. Keep each query short and specific; avoid generic lists of loosely
+related words. Preserve explicit references.
+Example for 'Which bow slipped from Arjuna's hand?':
+['arjuna gāṇḍīvaṃ sraṃsate hastāt',
+ 'अर्जुन गाण्डीवं स्रंसते हस्तात्'].
 Example for 'Why does Rama go to the forest in Ayodhyakanda?':
 ['Rāma Ayodhyākāṇḍa Kaikeyī Daśaratha vanam',
  'pitur vacanam pitur niyogam Kaikeyyāhaṃ pracoditaḥ dharma satya'].
@@ -84,43 +103,123 @@ def _generate_content_with_retry(client, **kwargs):
             time.sleep(delay_seconds)
 
 
-def rewrite_query_for_sanskrit(
-    question: str, input_language: str
-) -> list[str] | None:
-    """Create a source-language retrieval query for Sanskrit/IAST documents."""
+def _generate_ollama_content(system_instruction: str, contents: str) -> str:
+    request = Request(
+        f"{config.OLLAMA_BASE_URL}/api/chat",
+        data=json.dumps(
+            {
+                "model": config.OLLAMA_MODEL,
+                "messages": [
+                    {"role": "system", "content": system_instruction},
+                    {"role": "user", "content": contents},
+                ],
+                "format": "json",
+                "stream": False,
+                "keep_alive": config.OLLAMA_KEEP_ALIVE,
+                "options": {
+                    "num_predict": config.OLLAMA_NUM_PREDICT,
+                    "num_thread": config.OLLAMA_NUM_THREAD,
+                    "temperature": 0,
+                },
+            }
+        ).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urlopen(request, timeout=config.OLLAMA_TIMEOUT_SECONDS) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+    message = payload.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, str) or not content.strip():
+        raise RuntimeError("Ollama returned an empty or invalid response")
+    return content
+
+
+def _generate_gemini_content(system_instruction: str, contents: str) -> str:
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
-        return None
+        raise RuntimeError("GEMINI_API_KEY is not configured")
 
     client = genai.Client(api_key=api_key)
     response = _generate_content_with_retry(
         client,
         model=config.GEMINI_MODEL,
-        contents=(
-            f"Input language: {input_language}\n"
-            f"User question: {question}"
-        ),
+        contents=contents,
         config=types.GenerateContentConfig(
-            system_instruction=SANSKRIT_RETRIEVAL_PROMPT,
+            system_instruction=system_instruction,
             response_mime_type="application/json",
         ),
     )
     if not response.text:
-        return None
+        raise RuntimeError("Gemini returned an empty response")
+    return response.text
+
+
+def _generate_with_fallback(
+    system_instruction: str,
+    contents: str,
+    parse_response: Callable[[str], _ResponseT],
+    operation: str,
+    fallback_if: Callable[[_ResponseT], bool] | None = None,
+) -> _ResponseT:
+    ollama_failure: Exception
     try:
-        result = json.loads(response.text)
+        ollama_result = parse_response(
+            _generate_ollama_content(system_instruction, contents)
+        )
+        if fallback_if is None or not fallback_if(ollama_result):
+            return ollama_result
+        raise RuntimeError("Ollama response did not cite retrieved evidence")
+    except Exception as error:
+        ollama_failure = error
+        logger.warning(
+            "Ollama %s failed (%s); trying Gemini fallback",
+            operation,
+            type(error).__name__,
+        )
+
+    if not os.getenv("GEMINI_API_KEY"):
+        raise RuntimeError(
+            f"Ollama {operation} failed and GEMINI_API_KEY is not configured"
+        ) from ollama_failure
+
+    try:
+        return parse_response(
+            _generate_gemini_content(system_instruction, contents)
+        )
+    except Exception as gemini_error:
+        raise RuntimeError(
+            f"Gemini {operation} generation failed after Ollama fallback"
+        ) from gemini_error
+
+
+def rewrite_query_for_sanskrit(
+    question: str, input_language: str
+) -> list[str] | None:
+    """Create a source-language retrieval query for Sanskrit/IAST documents."""
+
+    def parse_queries(response_text: str) -> list[str] | None:
+        result = json.loads(response_text)
+        if not isinstance(result, dict):
+            raise ValueError("Sanskrit rewrite response must be a JSON object")
         raw_queries = result.get("queries")
         if raw_queries is None and isinstance(result.get("query"), str):
             raw_queries = [result["query"]]
         if not isinstance(raw_queries, list):
-            return None
+            raise ValueError("Sanskrit rewrite response has no query list")
         queries = []
         for raw_query in raw_queries:
             if not isinstance(raw_query, str):
                 continue
             query = raw_query.strip()
+            has_sanskrit_terms = any(
+                "\u0900" <= character <= "\u097f"
+                or character in _SANSKRIT_IAST_MARKERS
+                for character in query.casefold()
+            )
             if (
                 query
+                and has_sanskrit_terms
                 and len(query) <= 500
                 and query.casefold() != question.strip().casefold()
                 and query.casefold() not in {value.casefold() for value in queries}
@@ -128,37 +227,21 @@ def rewrite_query_for_sanskrit(
                 queries.append(query)
             if len(queries) == 2:
                 break
-        return queries or None
-    except (json.JSONDecodeError, KeyError, TypeError, ValueError):
-        return None
+        if not queries:
+            raise ValueError("No valid Sanskrit retrieval queries were returned")
+        return queries
+
+    return _generate_with_fallback(
+        SANSKRIT_RETRIEVAL_PROMPT,
+        f"Input language: {input_language}\nUser question: {question}",
+        parse_queries,
+        "Sanskrit query rewrite",
+    )
 
 
-def generate_answer(question: str, language: str, context: str) -> GeneratedAnswer:
-    api_key = os.getenv("GEMINI_API_KEY")
-    if not api_key:
-        raise RuntimeError("GEMINI_API_KEY is not configured")
-
-    client = genai.Client(api_key=api_key)
+def _parse_generated_answer(response_text: str) -> GeneratedAnswer:
     try:
-        response = _generate_content_with_retry(
-            client,
-            model=config.GEMINI_MODEL,
-            contents=(
-                f"Selected answer language: {language}\n"
-                f"Question: {question}\n\n"
-                f"Historical evidence:\n{context}"
-            ),
-            config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_PROMPT,
-                response_mime_type="application/json",
-            ),
-        )
-    except Exception as error:
-        raise RuntimeError("Gemini answer generation failed") from error
-    if not response.text:
-        raise RuntimeError("Gemini returned an empty response")
-    try:
-        result = json.loads(response.text)
+        result = json.loads(response_text)
         answer = result["answer"]
         citations = result["citations"]
         if not isinstance(answer, str) or not isinstance(citations, list):
@@ -173,5 +256,63 @@ def generate_answer(question: str, language: str, context: str) -> GeneratedAnsw
             elif isinstance(raw_chunk_id, str) and raw_chunk_id.isdecimal():
                 cited_ids.append(int(raw_chunk_id))
     except (json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
-        raise RuntimeError("Gemini returned invalid answer JSON") from error
+        raise RuntimeError("Model returned invalid answer JSON") from error
     return GeneratedAnswer(answer=answer, cited_chunk_ids=cited_ids)
+
+
+def generate_answer(question: str, language: str, context: str) -> GeneratedAnswer:
+    context_chunk_ids = {
+        int(chunk_id)
+        for chunk_id in re.findall(r"\[chunk_db_id=(\d+)\s*\|", context)
+    }
+    abstention_markers = (
+        "cannot be verified",
+        "cannot verify",
+        "cannot be determined",
+        "insufficient evidence",
+        "not enough evidence",
+        "no evidence",
+        "सत्यापित नहीं",
+        "पुष्टि नहीं",
+        "पर्याप्त साक्ष्य",
+        "निर्धारित नहीं किया जा सकता",
+        "पुरावा नाही",
+        "निश्चित सांगता येत नाही",
+    )
+
+    def needs_gemini_fallback(answer: GeneratedAnswer) -> bool:
+        normalized_answer = answer.answer.casefold()
+        answer_sentences = [
+            sentence
+            for sentence in re.split(r"(?<=[.!?।])\s+", answer.answer.strip())
+            if sentence
+        ]
+        return (
+            bool(context_chunk_ids)
+            and bool(os.getenv("GEMINI_API_KEY"))
+            and (
+                not context_chunk_ids.intersection(answer.cited_chunk_ids)
+                or len(answer_sentences) < 3
+                or any(
+                    marker in normalized_answer
+                    for marker in abstention_markers
+                )
+            )
+        )
+
+    return _generate_with_fallback(
+        SYSTEM_PROMPT,
+        (
+            f"Selected answer language: {language}\n"
+            "When evidence supports an answer, use 3-4 complete sentences. "
+            "Sentence one gives the direct answer. The next sentence translates "
+            "or explains the relevant source passage, and another sentence "
+            "connects that evidence to the answer. Do not return a one-line "
+            "answer. Add no detail that the retrieved evidence does not support.\n"
+            f"Question: {question}\n\n"
+            f"Historical evidence:\n{context}"
+        ),
+        _parse_generated_answer,
+        "answer",
+        fallback_if=needs_gemini_fallback,
+    )

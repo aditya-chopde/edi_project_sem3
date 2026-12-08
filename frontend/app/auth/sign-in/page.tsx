@@ -2,6 +2,7 @@
 
 import Link from 'next/link'
 import { ArrowLeft, ArrowRight, BookOpen } from 'lucide-react'
+import { ThemeToggle } from '@/components/theme-toggle'
 
 export default function SignInPage() {
   return (
@@ -19,7 +20,10 @@ export default function SignInPage() {
         <span className="auth-caption">“The past is not behind us. It is beneath us.”</span>
       </div>
       <section className="auth-panel">
-        <Link href="/" className="back-link"><ArrowLeft data-icon="inline-start" /> Back to home</Link>
+        <div className="auth-panel-top">
+          <Link href="/" className="back-link"><ArrowLeft data-icon="inline-start" /> Back to home</Link>
+          <ThemeToggle />
+        </div>
         <div className="auth-form-wrap">
           <div className="eyebrow accent-label">WELCOME BACK</div>
           <h2>Sign in to Itihasa</h2>

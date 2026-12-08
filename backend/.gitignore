@@ -9,3 +9,4 @@ scripts/__pycache__/
 venv/
 dataset/
 venv_local_backup/
+questions.txt
