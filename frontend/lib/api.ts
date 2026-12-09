@@ -27,7 +27,13 @@ export type ApiDocument = {
 export type QueryRequest = {
   question: string;
   answer_language?: string;
+  history?: QueryHistoryTurn[];
   llm_mode?: LlmMode;
+};
+
+export type QueryHistoryTurn = {
+  role: "user" | "assistant";
+  content: string;
 };
 
 export type LlmMode = "gemini" | "ollama" | "ollama_fallback";

@@ -1,4 +1,6 @@
 import logging
+import re
+from collections.abc import Sequence
 from time import perf_counter
 
 from langdetect import DetectorFactory, LangDetectException, detect
@@ -8,6 +10,7 @@ from app import config
 from app.models import Chunk, Document
 from app.schemas import (
     Citation,
+    ConversationTurn,
     FusedHit,
     LlmMode,
     QueryResponse,
@@ -57,6 +60,39 @@ _GITA_NARRATOR_MARKERS = (
     "कोण कथन",
     "निवेदक",
 )
+_FOLLOW_UP_WORDS = {
+    "he", "him", "his", "she", "her", "hers", "they", "them", "their",
+    "theirs", "it", "its", "this", "that", "these", "those", "former",
+    "latter",
+}
+_FOLLOW_UP_PHRASES = (
+    "what about", "how about", "which of", "and what", "and who",
+    "उसका", "उसकी", "उसके", "उसमें", "उससे", "उसने", "उनका", "उनकी",
+    "उनके", "उनमें", "उनसे", "इसका", "इसकी", "इसके", "इनका", "इनकी",
+    "इनके", "त्याचा", "त्याची", "त्याचे", "त्याच्या", "त्याला", "त्याने",
+    "त्यांच्या", "त्यांचं", "तिचा", "तिची", "तिचे", "तिच्या", "तिला",
+    "तिने", "याचा", "याची", "याचे", "याच्या", "याला", "याने", "आणि त्य",
+)
+
+
+def _is_follow_up_question(question: str) -> bool:
+    normalized = question.casefold()
+    words = set(re.findall(r"\b[\w']+\b", normalized))
+    return bool(words.intersection(_FOLLOW_UP_WORDS)) or any(
+        phrase in normalized for phrase in _FOLLOW_UP_PHRASES
+    )
+
+
+def _contextual_retrieval_query(
+    question: str, history: Sequence[ConversationTurn]
+) -> str | None:
+    if not history or not _is_follow_up_question(question):
+        return None
+    recent_turns = history[-4:]
+    conversation = "\n".join(
+        f"{turn.role}: {turn.content}" for turn in recent_turns
+    )
+    return f"Recent conversation:\n{conversation}\nFollow-up question: {question}"
 
 
 def _asks_about_dhritarashtra_narrator(question: str) -> bool:
@@ -257,6 +293,7 @@ def answer_query(
     line_id: str | None = None,
     section_header: str | None = None,
     llm_mode: LlmMode = "ollama_fallback",
+    conversation_history: Sequence[ConversationTurn] = (),
 ) -> QueryResponse:
     query_started_at = perf_counter()
     detected_language = _detect_language(question)
@@ -267,6 +304,12 @@ def answer_query(
     )
     language = _language_name(language_code)
     input_language = _language_name(detected_language)
+    contextual_query = _contextual_retrieval_query(
+        question, conversation_history
+    )
+    effective_history = (
+        conversation_history[-4:] if contextual_query is not None else ()
+    )
     source_document_ids = _source_scope_document_ids(session, question)
     narrator_evidence = _gita_narrator_evidence(
         session, question, source_document_ids
@@ -305,7 +348,11 @@ def answer_query(
             top_k=len(narrator_evidence),
         )
         generated = generate_answer(
-            question, language, "\n\n".join(passages), llm_mode
+            question,
+            language,
+            "\n\n".join(passages),
+            llm_mode,
+            conversation_history=effective_history,
         )
         cited_ids = set(generated.cited_chunk_ids).intersection(narrator_ids)
         if cited_ids != set(narrator_ids):
@@ -362,7 +409,9 @@ def answer_query(
     rewrite_started_at = perf_counter()
     try:
         rewritten_queries = (
-            rewrite_query_for_sanskrit(question, input_language, llm_mode)
+            rewrite_query_for_sanskrit(
+                contextual_query or question, input_language, llm_mode
+            )
             if input_language == "Sanskrit"
             else None
         )
@@ -378,6 +427,8 @@ def answer_query(
     if isinstance(rewritten_queries, str):
         rewritten_queries = [rewritten_queries]
     direct_queries = [question]
+    if contextual_query is not None:
+        direct_queries.append(contextual_query)
     if input_language == "Sanskrit":
         transliterated_query = devanagari_to_iast(question)
         if transliterated_query != question:
@@ -451,7 +502,7 @@ def answer_query(
         rewrite_started_at = perf_counter()
         try:
             rewritten_queries = rewrite_query_for_sanskrit(
-                question, input_language, llm_mode
+                contextual_query or question, input_language, llm_mode
             )
         except Exception as error:
             logger.warning(
@@ -628,7 +679,11 @@ def answer_query(
         )
     generation_started_at = perf_counter()
     generated = generate_answer(
-        question, language, "\n\n".join(passages), llm_mode
+        question,
+        language,
+        "\n\n".join(passages),
+        llm_mode,
+        conversation_history=effective_history,
     )
     generation_elapsed = perf_counter() - generation_started_at
     allowed_ids = set(context_ids)

@@ -22,6 +22,7 @@ def query(
             request.question,
             request.answer_language,
             llm_mode=request.llm_mode,
+            conversation_history=request.history,
             book_number=request.book_number,
             parvan=request.parvan,
             line_id=request.line_id,

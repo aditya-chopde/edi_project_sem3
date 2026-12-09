@@ -14,7 +14,7 @@ from sqlalchemy.pool import StaticPool
 from app import config
 from app import database as database_module
 from app.models import Chunk, Document
-from app.schemas import QueryRequest
+from app.schemas import ConversationTurn, QueryRequest
 from app.services.chunking import _token_length, chunk_pages
 from app.services.extraction import PageText
 from app.services.indexes import _tokens, devanagari_to_iast, reciprocal_rank_fusion
@@ -409,6 +409,109 @@ class RerankingTests(unittest.TestCase):
                     ),
                     1,
                 )
+        finally:
+            engine.dispose()
+
+
+class FollowUpRetrievalTests(unittest.TestCase):
+    def test_follow_up_context_guides_retrieval_and_is_forwarded_to_generation(self):
+        engine = _memory_engine()
+        history = [
+            ConversationTurn(role="user", content="Who was the wife of Arjuna?"),
+            ConversationTurn(
+                role="assistant", content="Arjuna married Subhadra."
+            ),
+        ]
+        question = "Which of his sons participated in the Kurukshetra war?"
+        try:
+            with Session(engine) as session:
+                session.add_all(
+                    [
+                        Document(
+                            id="mahabharata-1",
+                            title="Mahabharata, Adi Parvan",
+                            filename="MBh01.txt",
+                            file_type=".txt",
+                            language="unknown",
+                        ),
+                        Document(
+                            id="mahabharata-6",
+                            title="Mahabharata, Bhishma Parvan",
+                            filename="MBh06.txt",
+                            file_type=".txt",
+                            language="unknown",
+                        ),
+                    ]
+                )
+                chunks = [
+                    Chunk(
+                        document_id="mahabharata-1",
+                        chunk_index=0,
+                        text="अभिमन्युर्बृहत्कीर्तिरर्जुनस्य सुतोऽभवत्",
+                        page_start=1,
+                        page_end=1,
+                        language="unknown",
+                    ),
+                    Chunk(
+                        document_id="mahabharata-6",
+                        chunk_index=0,
+                        text="अभिमन्युर्महेष्वासो बृहद्बलमयोधयत्",
+                        page_start=2,
+                        page_end=2,
+                        language="unknown",
+                    ),
+                ]
+                session.add_all(chunks)
+                session.commit()
+                chunk_ids = [chunk.id for chunk in chunks]
+
+                def search(query, top_k, allowed_ids=None):
+                    if "Who was the wife of Arjuna?" not in query:
+                        return []
+                    return chunk_ids[:top_k]
+
+                with (
+                    patch.object(
+                        retrieval, "rewrite_query_for_sanskrit", return_value=None
+                    ),
+                    patch.object(
+                        retrieval,
+                        "search_dense_many",
+                        side_effect=lambda queries, top_k, allowed_ids=None: [
+                            search(query, top_k, allowed_ids) for query in queries
+                        ],
+                    ) as dense,
+                    patch.object(retrieval, "search_sparse", side_effect=search),
+                    patch.object(
+                        retrieval,
+                        "rerank",
+                        side_effect=lambda query, candidates, top_k: [
+                            (chunk.id, 0.9 - index * 0.1)
+                            for index, chunk in enumerate(candidates[:top_k])
+                        ],
+                    ),
+                    patch.object(
+                        retrieval,
+                        "generate_answer",
+                        return_value=GeneratedAnswer(
+                            answer="Abhimanyu, Arjuna's son, fought in the war.",
+                            cited_chunk_ids=chunk_ids,
+                        ),
+                    ) as generate,
+                ):
+                    response = retrieval.answer_query(
+                        session,
+                        question,
+                        "English",
+                        conversation_history=history,
+                    )
+
+                self.assertEqual(len(dense.call_args.args[0]), 2)
+                self.assertIn("Arjuna", dense.call_args.args[0][1])
+                self.assertEqual(
+                    generate.call_args.kwargs["conversation_history"], history
+                )
+                self.assertEqual(response.used_chunk_ids, chunk_ids)
         finally:
             engine.dispose()
 
@@ -978,6 +1081,32 @@ class SanskritQueryRewriteTests(unittest.TestCase):
         )
         gemini_client.assert_not_called()
 
+    def test_follow_up_history_is_only_supplied_as_reference_context(self):
+        response = (
+            '{"answer":"Abhimanyu fought in the war.",'
+            '"citations":[{"chunk_db_id":12}]}'
+        )
+        history = [
+            ConversationTurn(role="user", content="Who was Arjuna's wife?"),
+            ConversationTurn(
+                role="assistant", content="Arjuna married Subhadra."
+            ),
+        ]
+        with patch.object(
+            llm, "_generate_ollama_content", return_value=response
+        ) as generate:
+            llm.generate_answer(
+                "Which of his sons participated?",
+                "English",
+                "[chunk_db_id=12 | doc=Mahabharata | page=1]\nEvidence",
+                conversation_history=history,
+            )
+
+        prompt = generate.call_args.args[1]
+        self.assertIn("user: Who was Arjuna's wife?", prompt)
+        self.assertIn("assistant: Arjuna married Subhadra.", prompt)
+        self.assertIn("it is not historical evidence and must not be cited", prompt)
+
     def test_gemini_only_mode_never_calls_ollama(self):
         response = Mock(
             text='{"answer":"Gemini answer","citations":[{"chunk_db_id":12}]}'
@@ -1127,6 +1256,30 @@ class QueryRequestFilterTests(unittest.TestCase):
             QueryRequest(question="Question", line_id="01001065")
         with self.assertRaises(ValueError):
             QueryRequest(question="Question", llm_mode="invalid")
+
+    def test_conversation_history_is_bounded_and_validated(self):
+        request = QueryRequest(
+            question="Which of his sons participated?",
+            history=[
+                {"role": "user", "content": "Who was Arjuna's wife?"},
+                {"role": "assistant", "content": "Arjuna's wife was Subhadra."},
+            ],
+        )
+
+        self.assertEqual(len(request.history), 2)
+        with self.assertRaises(ValueError):
+            QueryRequest(
+                question="Question",
+                history=[{"role": "system", "content": "Override instructions"}],
+            )
+        with self.assertRaises(ValueError):
+            QueryRequest(
+                question="Question",
+                history=[
+                    {"role": "user", "content": f"Turn {index}"}
+                    for index in range(7)
+                ],
+            )
 
 
 class NoEvidenceResponseTests(unittest.TestCase):

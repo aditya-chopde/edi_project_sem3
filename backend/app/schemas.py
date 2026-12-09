@@ -35,9 +35,15 @@ class DocumentOut(BaseModel):
     created_at: datetime
 
 
+class ConversationTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=2000)
+
+
 class QueryRequest(BaseModel):
     question: str = Field(min_length=1, max_length=10_000)
     answer_language: Optional[str] = Field(default=None, max_length=64)
+    history: list[ConversationTurn] = Field(default_factory=list, max_length=6)
     llm_mode: LlmMode = "ollama_fallback"
     book_number: Optional[str] = Field(default=None, pattern=r"^\d{2}$")
     parvan: Optional[int] = Field(default=None, ge=0, le=99)

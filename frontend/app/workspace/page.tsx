@@ -41,6 +41,7 @@ import {
   type ApiDocument,
   type ApiHealth,
   type LlmMode,
+  type QueryHistoryTurn,
   type QueryResponse,
   supportedDocumentExtensions,
 } from "@/lib/api";
@@ -67,6 +68,11 @@ const responseLanguages: ResponseLanguage[] = [
   "Sanskrit",
 ];
 const retrievalModes: RetrievalMode[] = ["Hybrid"];
+const queryHistory = (messages: ChatMessage[]): QueryHistoryTurn[] =>
+  messages
+    .filter((message) => message.status === "completed" && message.content.trim())
+    .slice(-6)
+    .map(({ role, content }) => ({ role, content: content.slice(0, 2000) }));
 const llmModes: { value: LlmMode; label: string }[] = [
   { value: "gemini", label: "Gemini only" },
   { value: "ollama", label: "Ollama only" },
@@ -1143,6 +1149,7 @@ export default function WorkspacePage() {
       question: string,
       answerLanguage: ResponseLanguage,
       file?: File,
+      history: QueryHistoryTurn[] = [],
     ) => {
       const controller = new AbortController();
       activeGeneration.current?.controller.abort();
@@ -1201,6 +1208,7 @@ export default function WorkspacePage() {
         const result: QueryResponse = await api.query(
           {
             question,
+            ...(history.length > 0 ? { history } : {}),
             ...(answerLanguage === "Auto"
               ? {}
               : { answer_language: answerLanguage }),
@@ -1266,6 +1274,7 @@ export default function WorkspacePage() {
     if (!text || activeGeneration.current) return;
     const now = Date.now();
     const conversationId = selectedId ?? makeId();
+    const history = queryHistory(selectedConversation?.messages ?? []);
     const userMessage: ChatMessage = {
       id: makeId(),
       conversationId,
@@ -1315,8 +1324,23 @@ export default function WorkspacePage() {
     setAttachment(null);
     setAttachmentFile(null);
     shouldPinToBottom.current = true;
-    void executeQuery(conversationId, assistantId, text, language, attachmentFile ?? undefined);
-  }, [attachment, attachmentFile, executeQuery, language, query, selectedId]);
+    void executeQuery(
+      conversationId,
+      assistantId,
+      text,
+      language,
+      attachmentFile ?? undefined,
+      history,
+    );
+  }, [
+    attachment,
+    attachmentFile,
+    executeQuery,
+    language,
+    query,
+    selectedConversation,
+    selectedId,
+  ]);
 
   const stopGeneration = () => {
     const active = activeGeneration.current;
@@ -1417,9 +1441,8 @@ export default function WorkspacePage() {
     const messageIndex = selectedConversation?.messages.findIndex(
       (item) => item.id === message.id,
     ) ?? -1;
-    const previousUserMessage = selectedConversation?.messages
-      .slice(0, messageIndex)
-      .findLast((item) => item.role === "user");
+    const previousMessages = selectedConversation?.messages.slice(0, messageIndex) ?? [];
+    const previousUserMessage = previousMessages.findLast((item) => item.role === "user");
     if (!previousUserMessage) {
       showToast("The original question could not be found.", "error");
       return;
@@ -1439,6 +1462,10 @@ export default function WorkspacePage() {
       message.id,
       previousUserMessage.content,
       message.language,
+      undefined,
+      queryHistory(
+        previousMessages.slice(0, previousMessages.lastIndexOf(previousUserMessage)),
+      ),
     );
   };
 
