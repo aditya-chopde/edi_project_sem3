@@ -102,8 +102,9 @@ Explicit Sanskrit questions use the Sanskrit query rewriter. For English, Hindi,
 Marathi questions over structured Sanskrit sources, query rewriting is attempted only
 when dense and sparse retrieval have fewer than two shared candidates. This avoids
 adding a serial model call when the original-language query already retrieves matching
-evidence. In fallback mode, unsupported or uncited Ollama answers, and one-sentence
-answers despite available evidence, are retried with Gemini when its API key is configured.
+evidence. In fallback mode, unsupported-opening or uncited Ollama answers are retried
+with Gemini when its API key is configured. Concise grounded answers are not retried just
+for being short.
 Dense embeddings for retrieval variants are generated in one batch; dense FAISS search uses
 one batched search and applies metadata/source restrictions inside FAISS. Retrieval results
 are fused with RRF (`k=60`) using the top 10 candidates, then reranked once. The top five

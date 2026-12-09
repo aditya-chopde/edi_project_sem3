@@ -48,6 +48,7 @@ export type RetrievalHit = {
 
 export type QueryResponse = {
   answer: string;
+  answer_language: string;
   citations: QueryCitation[];
   used_chunk_ids: number[];
   retrieval: {

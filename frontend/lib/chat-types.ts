@@ -1,4 +1,5 @@
 export type ResponseLanguage =
+  | "Auto"
   | "English"
   | "Hindi"
   | "Marathi"

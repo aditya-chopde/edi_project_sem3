@@ -59,6 +59,7 @@ type WorkspaceView = "chat" | "archive" | "research" | "settings";
 const STORAGE_KEY = "itihasa-ai-conversations-v1";
 const LLM_MODE_STORAGE_KEY = "itihasa-ai-llm-mode-v1";
 const responseLanguages: ResponseLanguage[] = [
+  "Auto",
   "English",
   "Hindi",
   "Marathi",
@@ -93,6 +94,12 @@ function apiErrorMessage(error: unknown): string {
 
 function isLlmMode(value: string): value is LlmMode {
   return llmModes.some((mode) => mode.value === value);
+}
+
+function isAnswerLanguage(
+  value: string,
+): value is Exclude<ResponseLanguage, "Auto"> {
+  return value !== "Auto" && responseLanguages.includes(value as ResponseLanguage);
 }
 
 function waitForDelay(milliseconds: number, signal: AbortSignal): Promise<void> {
@@ -477,7 +484,11 @@ function MessageItem({
       <div className="itihasa-assistant-heading">
         <span className="itihasa-assistant-avatar"><Sparkles size={15} /></span>
         <strong>Itihasa AI</strong>
-        <span className="itihasa-answer-language">Answer in {message.language}</span>
+        <span className="itihasa-answer-language">
+          {message.language === "Auto"
+            ? "Answer language follows question"
+            : `Answer in ${message.language}`}
+        </span>
         {typeof displayDurationMs === "number" && (
           <span
             className={`itihasa-response-time ${isInFlight ? "is-live" : ""}`}
@@ -570,7 +581,11 @@ function LanguageSelect({
         onChange={(event) => onChange(event.target.value as ResponseLanguage)}
         value={language}
       >
-        {responseLanguages.map((item) => <option key={item}>{item}</option>)}
+        {responseLanguages.map((item) => (
+          <option key={item} value={item}>
+            {item === "Auto" ? "Match question" : item}
+          </option>
+        ))}
       </select>
       <ChevronDown size={14} />
     </label>
@@ -948,7 +963,7 @@ export default function WorkspacePage() {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [view, setView] = useState<WorkspaceView>("chat");
-  const [language, setLanguage] = useState<ResponseLanguage>("English");
+  const [language, setLanguage] = useState<ResponseLanguage>("Auto");
   const [llmMode, setLlmMode] = useState<LlmMode>("ollama_fallback");
   const [llmModeLoaded, setLlmModeLoaded] = useState(false);
   const [mode, setMode] = useState<RetrievalMode>("Hybrid");
@@ -1142,7 +1157,7 @@ export default function WorkspacePage() {
             progressDetail: `Uploading ${file.name}…`,
           }));
           const uploaded = await api.uploadDocument(file, {
-            language: answerLanguage,
+            language: answerLanguage === "Auto" ? undefined : answerLanguage,
             signal: controller.signal,
           });
           uploadedDocument = uploaded;
@@ -1184,7 +1199,13 @@ export default function WorkspacePage() {
           progressDetail: "Searching indexed sources…",
         }));
         const result: QueryResponse = await api.query(
-          { question, answer_language: answerLanguage, llm_mode: llmMode },
+          {
+            question,
+            ...(answerLanguage === "Auto"
+              ? {}
+              : { answer_language: answerLanguage }),
+            llm_mode: llmMode,
+          },
           controller.signal,
         );
         const rerankScores = new Map(
@@ -1210,6 +1231,11 @@ export default function WorkspacePage() {
         updateMessage(conversationId, messageId, (message) => ({
           ...message,
           content: result.answer,
+          language: isAnswerLanguage(result.answer_language)
+            ? result.answer_language
+            : answerLanguage === "Auto"
+              ? "English"
+              : answerLanguage,
           sources,
           status: "completed",
           errorDetails: undefined,

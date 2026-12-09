@@ -27,10 +27,10 @@ DetectorFactory.seed = 0
 logger = logging.getLogger(__name__)
 
 _NO_EVIDENCE = {
-    "en": "No historical evidence was found for this question.",
-    "hi": "इस प्रश्न के लिए कोई ऐतिहासिक साक्ष्य नहीं मिला।",
-    "mr": "या प्रश्नासाठी कोणताही ऐतिहासिक पुरावा सापडला नाही.",
-    "sa": "अस्य प्रश्नस्य उत्तरार्थं ऐतिहासिकं प्रमाणं न प्राप्तम्।",
+    "en": "I couldn't establish an answer to this question from the available sources.",
+    "hi": "उपलब्ध स्रोतों से इस प्रश्न का उत्तर स्थापित नहीं हो सका।",
+    "mr": "उपलब्ध स्रोतांवरून या प्रश्नाचे उत्तर निश्चित करता आले नाही.",
+    "sa": "उपलब्धैः स्रोतैः अस्य प्रश्नस्य उत्तरं न निश्चितम्।",
 }
 
 _SANSKRIT_IAST_MARKERS = set("āīūṛṝḷṃḥṅñṭḍṇśṣ")
@@ -210,6 +210,7 @@ def _language_name(language_code: str) -> str:
         "hi": "Hindi",
         "mr": "Marathi",
         "sa": "Sanskrit",
+        "hinglish": "Hinglish",
     }
     normalized = language_code.strip().lower()
     if normalized in names:
@@ -352,6 +353,7 @@ def answer_query(
         )
         return QueryResponse(
             answer=generated.answer,
+            answer_language=language,
             citations=citations,
             used_chunk_ids=[citation.chunk_db_id for citation in citations],
             retrieval=diagnostics,
@@ -610,6 +612,7 @@ def answer_query(
         )
         return QueryResponse(
             answer=_NO_EVIDENCE.get(language_code, _NO_EVIDENCE["en"]),
+            answer_language=language,
             citations=[],
             used_chunk_ids=[],
             retrieval=diagnostics,
@@ -655,6 +658,7 @@ def answer_query(
         )
     response = QueryResponse(
         answer=generated.answer,
+        answer_language=language,
         citations=citations,
         used_chunk_ids=used_ids,
         retrieval=diagnostics,

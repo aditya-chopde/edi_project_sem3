@@ -69,6 +69,7 @@ class RetrievalDiagnostics(BaseModel):
 
 class QueryResponse(BaseModel):
     answer: str
+    answer_language: str
     citations: list[Citation]
     used_chunk_ids: list[int]
     retrieval: RetrievalDiagnostics

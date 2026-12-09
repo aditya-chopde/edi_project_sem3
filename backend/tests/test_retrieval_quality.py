@@ -513,6 +513,7 @@ class CrossLanguageRetrievalTests(unittest.TestCase):
                 self.assertEqual(generate.call_args.args[:2], (question, "Hindi"))
                 self.assertEqual(response.used_chunk_ids, [1])
                 self.assertEqual(response.citations[0].title, "Bhagavad Gita source")
+                self.assertEqual(response.answer_language, "Hindi")
         finally:
             engine.dispose()
 
@@ -1065,7 +1066,7 @@ class SanskritQueryRewriteTests(unittest.TestCase):
 
         self.assertEqual(generated.cited_chunk_ids, [12])
         self.assertIn(
-            "3-4 complete sentences",
+            "Lead with the relevant fact supported by the evidence",
             client.models.generate_content.call_args.kwargs["contents"],
         )
         system_instruction = client.models.generate_content.call_args.kwargs[
@@ -1075,30 +1076,24 @@ class SanskritQueryRewriteTests(unittest.TestCase):
             "Put chunk IDs only in the JSON citations array",
             system_instruction,
         )
-
-    def test_short_ollama_answer_uses_gemini_when_evidence_is_available(self):
-        response = Mock(
-            text=(
-                '{"answer":"Sanjaya narrates the events to Dhritarashtra. '
-                'Dhritarashtra addresses his question to Sanjaya. The following '
-                'speaker marker identifies Sanjaya as the respondent.",'
-                '"citations":[{"chunk_db_id":12}]}'
-            )
+        self.assertIn(
+            "state the supported information first",
+            system_instruction,
         )
-        client = Mock()
-        client.models.generate_content.return_value = response
+
+    def test_concise_grounded_answer_does_not_trigger_gemini_retry(self):
         context = (
             "[chunk_db_id=12 | doc=Bhagavad Gita | page=1]\n"
             "धृतराष्ट्र उवाच ... किमकुर्वत संजय\nसंजय उवाच"
         )
         with (
             patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"}),
-            patch.object(llm.genai, "Client", return_value=client),
+            patch.object(llm.genai, "Client") as gemini_client,
             patch.object(
                 llm,
                 "_generate_ollama_content",
                 return_value=(
-                    '{"answer":"Sanjaya narrates the events.",'
+                    '{"answer":"Sanjaya narrates the events to Dhritarashtra.",'
                     '"citations":[{"chunk_db_id":12}]}'
                 ),
             ),
@@ -1110,10 +1105,9 @@ class SanskritQueryRewriteTests(unittest.TestCase):
             )
 
         self.assertEqual(
-            generated.answer.count("."),
-            3,
+            generated.answer, "Sanjaya narrates the events to Dhritarashtra."
         )
-        client.models.generate_content.assert_called_once()
+        gemini_client.assert_not_called()
 
 
 class QueryRequestFilterTests(unittest.TestCase):
@@ -1133,6 +1127,58 @@ class QueryRequestFilterTests(unittest.TestCase):
             QueryRequest(question="Question", line_id="01001065")
         with self.assertRaises(ValueError):
             QueryRequest(question="Question", llm_mode="invalid")
+
+
+class NoEvidenceResponseTests(unittest.TestCase):
+    def test_empty_retrieval_politely_states_that_answer_was_not_established(self):
+        engine = _memory_engine()
+        expected = {
+            "English": "I couldn't establish an answer to this question from the available sources.",
+            "Hindi": "उपलब्ध स्रोतों से इस प्रश्न का उत्तर स्थापित नहीं हो सका।",
+            "Marathi": "उपलब्ध स्रोतांवरून या प्रश्नाचे उत्तर निश्चित करता आले नाही.",
+        }
+        try:
+            with Session(engine) as session:
+                with (
+                    patch.object(
+                        retrieval, "_detect_language", return_value="en"
+                    ),
+                    patch.object(
+                        retrieval,
+                        "search_dense_many",
+                        return_value=[[]],
+                    ),
+                    patch.object(retrieval, "search_sparse", return_value=[]),
+                ):
+                    for language, answer in expected.items():
+                        response = retrieval.answer_query(
+                            session, "unanswerable prompt", language
+                        )
+                        self.assertEqual(response.answer, answer)
+                        self.assertEqual(response.answer_language, language)
+                        self.assertEqual(response.citations, [])
+        finally:
+            engine.dispose()
+
+    def test_auto_answer_language_is_returned_for_a_hindi_question(self):
+        engine = _memory_engine()
+        question = "सिंधु घाटी सभ्यता की खोज की घोषणा किसने और कब की?"
+        try:
+            with Session(engine) as session:
+                with (
+                    patch.object(
+                        retrieval,
+                        "search_dense_many",
+                        return_value=[[]],
+                    ),
+                    patch.object(retrieval, "search_sparse", return_value=[]),
+                ):
+                    response = retrieval.answer_query(session, question, None)
+
+            self.assertEqual(response.answer_language, "Hindi")
+            self.assertIn("उपलब्ध स्रोतों", response.answer)
+        finally:
+            engine.dispose()
 
 
 class SourceScopeTests(unittest.TestCase):
@@ -1190,6 +1236,11 @@ class SanskritInputTests(unittest.TestCase):
             "rāmaḥ vanaṃ kimarthaṃ gacchati?",
         )
         self.assertEqual(retrieval._detect_language(question), "sa")
+
+    def test_hindi_question_is_detected_as_hindi_response_language(self):
+        question = "सिंधु घाटी सभ्यता की खोज की घोषणा किसने और कब की?"
+
+        self.assertEqual(retrieval._detect_language(question), "hi")
 
     def test_iast_sanskrit_is_detected_and_answer_language_alias_is_supported(self):
         self.assertEqual(

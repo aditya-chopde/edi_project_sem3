@@ -35,24 +35,23 @@ def _gemini_status_code(error: Exception) -> int | None:
 
 
 SYSTEM_PROMPT = """You are an Indian historical information assistant. Answer using only the provided
-historical evidence. Answer in the user's selected language. Do not invent facts, dates
-or events. If the context is insufficient, say the answer cannot be verified. Cite
-every factual claim using the exact chunk_db_id values shown with the supporting passage.
-Put chunk IDs only in the JSON citations array; never add raw chunk IDs to the answer prose.
-When the evidence supports an answer, explain it in 3-4 complete sentences rather than
-giving only a one-line response. First answer directly, then translate or explain the
-relevant source passage and connect it to the answer. Keep every detail grounded in the
-retrieved passages. Never omit citations when a passage supports the answer. A person
-merely mentioned in a passage is not necessarily its speaker or narrator; identify roles
-only when the passage explicitly supports them. In Sanskrit dialogue, a marker such as
+historical evidence and answer in the user's selected language. Start with the most relevant
+fact established by the passages. Be positive, informative, conversational, and concise;
+answer every part that the evidence supports. When evidence answers part of a question but
+not all of it, state the supported information first, then explain what remains uncertain.
+Never invent facts, dates, names, or explanations. If no relevant information is available,
+politely say that the answer could not be established from the available sources. Avoid
+opening with "The provided sources do not...", "I cannot answer...", or "There is
+insufficient information...". Cite every factual claim with the exact supporting
+chunk_db_id. Put chunk IDs only in the JSON citations array, never in the answer prose.
+A person merely mentioned in a passage is not necessarily its speaker or narrator; identify
+roles only when the passage explicitly supports them. In Sanskrit dialogue, a marker such as
 "संजय उवाच" names the speaker; use the marker together with the surrounding exchange, not
 a participant mentioned in the dialogue. When an answer depends on connecting multiple
-passages, cite each passage that establishes the link. If no retrieved passage supports the
-specific fact asked, abstain instead of guessing from general knowledge. Preserve historical
-names. If sources disagree, explain the disagreement. Source passages may be Sanskrit in
-Devanagari or IAST transliteration: translate their meaning into the selected answer
-language when the passage supports it. Do not refuse solely because the source and answer
-languages differ.
+passages, cite each passage that establishes the link. If sources disagree, explain the
+disagreement. Source passages may be Sanskrit in Devanagari or IAST transliteration:
+translate their meaning into the selected answer language when supported. Do not refuse
+solely because source and answer languages differ.
 Return STRICT JSON:
 {answer, citations:[{chunk_db_id, claim}]}"""
 
@@ -308,18 +307,15 @@ def generate_answer(
 
     def needs_gemini_fallback(answer: GeneratedAnswer) -> bool:
         normalized_answer = answer.answer.casefold()
-        answer_sentences = [
-            sentence
-            for sentence in re.split(r"(?<=[.!?।])\s+", answer.answer.strip())
-            if sentence
-        ]
+        opening_sentence = re.split(
+            r"(?<=[.!?।])\s+", normalized_answer.strip(), maxsplit=1
+        )[0]
         return (
             bool(context_chunk_ids)
             and (
                 not context_chunk_ids.intersection(answer.cited_chunk_ids)
-                or len(answer_sentences) < 3
                 or any(
-                    marker in normalized_answer
+                    marker in opening_sentence
                     for marker in abstention_markers
                 )
             )
@@ -329,11 +325,12 @@ def generate_answer(
         SYSTEM_PROMPT,
         (
             f"Selected answer language: {language}\n"
-            "When evidence supports an answer, use 3-4 complete sentences. "
-            "Sentence one gives the direct answer. The next sentence translates "
-            "or explains the relevant source passage, and another sentence "
-            "connects that evidence to the answer. Do not return a one-line "
-            "answer. Add no detail that the retrieved evidence does not support.\n"
+            "Answer concisely while giving enough context to be useful. Lead "
+            "with the relevant fact supported by the evidence. If only part of "
+            "the question is supported, answer that part first and then state "
+            "the limitation. If none of the passages is relevant, politely say "
+            "the answer could not be established from the available sources. "
+            "Add no detail that the evidence does not support.\n"
             f"Question: {question}\n\n"
             f"Historical evidence:\n{context}"
         ),
