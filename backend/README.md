@@ -9,14 +9,14 @@ python -m pip install -r requirements.txt
 uvicorn app.main:app --reload
 ```
 
-Answer generation uses the local Ollama model `qwen2.5-coder:7b` first. Keep Ollama
-running and set `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, and `OLLAMA_TIMEOUT_SECONDS` in
-`backend/.env` if you need to change its endpoint, model, or request timeout. Ollama
-requests time out after 30 seconds by default so the configured Gemini fallback can
-respond instead of leaving a query waiting for several minutes. If local generation fails
-or returns invalid JSON, the backend falls back to Gemini; set
-`GEMINI_API_KEY` to enable that fallback. Gemini also remains the fallback for Sanskrit
-query rewriting. Ollama keeps the model warm for 15 minutes by default
+Choose the language-model pipeline in the frontend under **Settings → Language model**:
+Gemini only, Ollama only, or Ollama with Gemini fallback. The selection is saved in that
+browser and applies to answers and Sanskrit query rewriting. Gemini modes require
+`GEMINI_API_KEY`; Ollama modes require the local Ollama service. Ollama with Gemini
+fallback is the default and preserves the previous behavior. Set `OLLAMA_BASE_URL`,
+`OLLAMA_MODEL`, and `OLLAMA_TIMEOUT_SECONDS` in `backend/.env` to change Ollama's
+endpoint, model, and request timeout. Requests time out after 30 seconds by default.
+Ollama keeps the model warm for 15 minutes by default
 (`ITIHASA_OLLAMA_KEEP_ALIVE`) and limits each response to 160 generated tokens
 (`ITIHASA_OLLAMA_NUM_PREDICT`) to reduce cold-start and long-answer latency. The reranker
 uses a 512-token input limit by default (`ITIHASA_RERANKER_MAX_LENGTH`). On CPU, generation
@@ -102,12 +102,12 @@ Explicit Sanskrit questions use the Sanskrit query rewriter. For English, Hindi,
 Marathi questions over structured Sanskrit sources, query rewriting is attempted only
 when dense and sparse retrieval have fewer than two shared candidates. This avoids
 adding a serial model call when the original-language query already retrieves matching
-evidence. Unsupported or uncited Ollama answers, and one-sentence answers despite
-available evidence, are retried with Gemini when its API key is configured.
+evidence. In fallback mode, unsupported or uncited Ollama answers, and one-sentence
+answers despite available evidence, are retried with Gemini when its API key is configured.
 Dense embeddings for retrieval variants are generated in one batch; dense FAISS search uses
 one batched search and applies metadata/source restrictions inside FAISS. Retrieval results
 are fused with RRF (`k=60`) using the top 10 candidates, then reranked once. The top five
-original source passages go to the configured local answer model, which may translate them
+original source passages go to the selected answer model, which may translate them
 into the selected answer language while staying grounded in those passages. Sparse BM25
 selection uses partial top-k selection rather than sorting the full corpus. When a source
 filter narrows retrieval, BM25 scores only eligible documents instead of the full corpus.

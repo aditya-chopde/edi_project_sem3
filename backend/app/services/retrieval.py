@@ -6,7 +6,13 @@ from sqlmodel import Session, select
 
 from app import config
 from app.models import Chunk, Document
-from app.schemas import Citation, FusedHit, QueryResponse, RetrievalDiagnostics
+from app.schemas import (
+    Citation,
+    FusedHit,
+    LlmMode,
+    QueryResponse,
+    RetrievalDiagnostics,
+)
 from app.services.indexes import (
     _tokens,
     devanagari_to_iast,
@@ -249,6 +255,7 @@ def answer_query(
     parvan: int | None = None,
     line_id: str | None = None,
     section_header: str | None = None,
+    llm_mode: LlmMode = "ollama_fallback",
 ) -> QueryResponse:
     query_started_at = perf_counter()
     detected_language = _detect_language(question)
@@ -296,7 +303,9 @@ def answer_query(
             narrator_evidence,
             top_k=len(narrator_evidence),
         )
-        generated = generate_answer(question, language, "\n\n".join(passages))
+        generated = generate_answer(
+            question, language, "\n\n".join(passages), llm_mode
+        )
         cited_ids = set(generated.cited_chunk_ids).intersection(narrator_ids)
         if cited_ids != set(narrator_ids):
             logger.warning(
@@ -351,7 +360,7 @@ def answer_query(
     rewrite_started_at = perf_counter()
     try:
         rewritten_queries = (
-            rewrite_query_for_sanskrit(question, input_language)
+            rewrite_query_for_sanskrit(question, input_language, llm_mode)
             if input_language == "Sanskrit"
             else None
         )
@@ -440,7 +449,7 @@ def answer_query(
         rewrite_started_at = perf_counter()
         try:
             rewritten_queries = rewrite_query_for_sanskrit(
-                question, input_language
+                question, input_language, llm_mode
             )
         except Exception as error:
             logger.warning(
@@ -615,7 +624,9 @@ def answer_query(
             f"{chunk.text}"
         )
     generation_started_at = perf_counter()
-    generated = generate_answer(question, language, "\n\n".join(passages))
+    generated = generate_answer(
+        question, language, "\n\n".join(passages), llm_mode
+    )
     generation_elapsed = perf_counter() - generation_started_at
     allowed_ids = set(context_ids)
     used_ids = list(

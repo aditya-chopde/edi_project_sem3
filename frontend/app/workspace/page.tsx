@@ -40,6 +40,7 @@ import {
   api,
   type ApiDocument,
   type ApiHealth,
+  type LlmMode,
   type QueryResponse,
   supportedDocumentExtensions,
 } from "@/lib/api";
@@ -56,6 +57,7 @@ import "./chat.css";
 type WorkspaceView = "chat" | "archive" | "research" | "settings";
 
 const STORAGE_KEY = "itihasa-ai-conversations-v1";
+const LLM_MODE_STORAGE_KEY = "itihasa-ai-llm-mode-v1";
 const responseLanguages: ResponseLanguage[] = [
   "English",
   "Hindi",
@@ -64,6 +66,11 @@ const responseLanguages: ResponseLanguage[] = [
   "Sanskrit",
 ];
 const retrievalModes: RetrievalMode[] = ["Hybrid"];
+const llmModes: { value: LlmMode; label: string }[] = [
+  { value: "gemini", label: "Gemini only" },
+  { value: "ollama", label: "Ollama only" },
+  { value: "ollama_fallback", label: "Ollama, then Gemini fallback" },
+];
 const suggestions = [
   { prompt: "How do Sanskrit texts describe the purpose of learning?", script: "SANSKRIT · ENGLISH" },
   { prompt: "Find Persian records about trade in the Deccan.", script: "PERSIAN RECORDS" },
@@ -82,6 +89,10 @@ function conversationTitle(question: string) {
 
 function apiErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "The request could not be completed.";
+}
+
+function isLlmMode(value: string): value is LlmMode {
+  return llmModes.some((mode) => mode.value === value);
 }
 
 function waitForDelay(milliseconds: number, signal: AbortSignal): Promise<void> {
@@ -890,7 +901,15 @@ function ResearchView({
   );
 }
 
-function SettingsView({ onClear }: { onClear: () => void }) {
+function SettingsView({
+  llmMode,
+  onClear,
+  onLlmModeChange,
+}: {
+  llmMode: LlmMode;
+  onClear: () => void;
+  onLlmModeChange: (mode: LlmMode) => void;
+}) {
   return (
     <section className="itihasa-secondary-view">
       <span className="itihasa-eyebrow">SETTINGS</span>
@@ -899,6 +918,22 @@ function SettingsView({ onClear }: { onClear: () => void }) {
       <div className="itihasa-settings-card">
         <div><strong>Appearance</strong><p>Switch smoothly between light parchment and dark slate themes.</p></div>
         <ThemeToggle showLabel />
+      </div>
+      <div className="itihasa-settings-card">
+        <div><strong>Language model</strong><p>Choose Gemini only, Ollama only, or Ollama with Gemini fallback. Gemini requires GEMINI_API_KEY; Ollama requires the local service. This setting applies to answers and Sanskrit query rewriting and is saved in this browser.</p></div>
+        <select
+          aria-label="Language model"
+          className="itihasa-settings-select"
+          onChange={(event) => {
+            const value = event.target.value;
+            if (isLlmMode(value)) onLlmModeChange(value);
+          }}
+          value={llmMode}
+        >
+          {llmModes.map((mode) => (
+            <option key={mode.value} value={mode.value}>{mode.label}</option>
+          ))}
+        </select>
       </div>
       <div className="itihasa-settings-card">
         <div><strong>Clear local chat history</strong><p>Remove all conversations saved in this browser. This cannot be undone.</p></div>
@@ -914,6 +949,8 @@ export default function WorkspacePage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [view, setView] = useState<WorkspaceView>("chat");
   const [language, setLanguage] = useState<ResponseLanguage>("English");
+  const [llmMode, setLlmMode] = useState<LlmMode>("ollama_fallback");
+  const [llmModeLoaded, setLlmModeLoaded] = useState(false);
   const [mode, setMode] = useState<RetrievalMode>("Hybrid");
   const [query, setQuery] = useState("");
   const [attachment, setAttachment] = useState<ChatAttachment | null>(null);
@@ -992,6 +1029,33 @@ export default function WorkspacePage() {
       setToast({ message: "Chat history could not be saved in this browser.", type: "error" });
     }
   }, [conversations, loaded]);
+
+  useEffect(() => {
+    try {
+      const stored = window.localStorage.getItem(LLM_MODE_STORAGE_KEY);
+      if (stored && isLlmMode(stored)) {
+        setLlmMode(stored);
+      } else if (stored) {
+        console.error("Stored LLM mode has an invalid value.");
+        window.localStorage.removeItem(LLM_MODE_STORAGE_KEY);
+      }
+    } catch (error) {
+      console.error("Could not read the saved LLM mode.", error);
+      setToast({ message: "The saved language model setting could not be read.", type: "error" });
+    } finally {
+      setLlmModeLoaded(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!llmModeLoaded) return;
+    try {
+      window.localStorage.setItem(LLM_MODE_STORAGE_KEY, llmMode);
+    } catch (error) {
+      console.error("Could not save the selected LLM mode.", error);
+      setToast({ message: "The language model setting could not be saved in this browser.", type: "error" });
+    }
+  }, [llmMode, llmModeLoaded]);
 
   useEffect(() => {
     return () => activeGeneration.current?.controller.abort();
@@ -1120,7 +1184,7 @@ export default function WorkspacePage() {
           progressDetail: "Searching indexed sources…",
         }));
         const result: QueryResponse = await api.query(
-          { question, answer_language: answerLanguage },
+          { question, answer_language: answerLanguage, llm_mode: llmMode },
           controller.signal,
         );
         const rerankScores = new Map(
@@ -1168,7 +1232,7 @@ export default function WorkspacePage() {
         }
       }
     },
-    [documents, updateMessage],
+    [documents, llmMode, updateMessage],
   );
 
   const sendMessage = useCallback(() => {
@@ -1509,7 +1573,11 @@ export default function WorkspacePage() {
             }}
           />
         ) : (
-          <SettingsView onClear={clearHistory} />
+          <SettingsView
+            llmMode={llmMode}
+            onClear={clearHistory}
+            onLlmModeChange={setLlmMode}
+          />
         )}
       </main>
       {toast && (

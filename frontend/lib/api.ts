@@ -27,7 +27,10 @@ export type ApiDocument = {
 export type QueryRequest = {
   question: string;
   answer_language?: string;
+  llm_mode?: LlmMode;
 };
+
+export type LlmMode = "gemini" | "ollama" | "ollama_fallback";
 
 export type QueryCitation = {
   chunk_db_id: number;

@@ -1554,6 +1554,22 @@
   font-size: 12px;
 }
 
+.itihasa-settings-select {
+  min-width: 220px;
+  padding: 9px 11px;
+  border: 1px solid #e1ddd3;
+  border-radius: 7px;
+  background: #fffefa;
+  color: #526669;
+  font-size: 11px;
+}
+
+.dark .itihasa-settings-select {
+  border-color: #37434d;
+  background: #1b242c;
+  color: #eae6dd;
+}
+
 .itihasa-clear-button {
   flex: 0 0 auto;
   background: #f8efeb;

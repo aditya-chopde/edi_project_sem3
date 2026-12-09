@@ -571,7 +571,9 @@ class CrossLanguageRetrievalTests(unittest.TestCase):
                     patch.object(
                         retrieval,
                         "rewrite_query_for_sanskrit",
-                        side_effect=lambda question, language: f"IAST {language}",
+                        side_effect=lambda question, language, llm_mode: (
+                            f"IAST {language}"
+                        ),
                     ) as rewrite,
                     patch.object(
                         retrieval,
@@ -694,7 +696,9 @@ class CrossLanguageRetrievalTests(unittest.TestCase):
                 ):
                     response = retrieval.answer_query(session, question, "English")
 
-                rewrite.assert_called_once_with(question, "English")
+                rewrite.assert_called_once_with(
+                    question, "English", "ollama_fallback"
+                )
                 self.assertEqual(dense.call_count, 2)
                 self.assertEqual(
                     dense.call_args_list[1].args[0],
@@ -973,6 +977,43 @@ class SanskritQueryRewriteTests(unittest.TestCase):
         )
         gemini_client.assert_not_called()
 
+    def test_gemini_only_mode_never_calls_ollama(self):
+        response = Mock(
+            text='{"answer":"Gemini answer","citations":[{"chunk_db_id":12}]}'
+        )
+        client = Mock()
+        client.models.generate_content.return_value = response
+        with (
+            patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"}),
+            patch.object(llm.genai, "Client", return_value=client),
+            patch.object(llm, "_generate_ollama_content") as ollama,
+        ):
+            generated = llm.generate_answer(
+                "Question", "English", "Evidence", llm_mode="gemini"
+            )
+
+        self.assertEqual(generated.answer, "Gemini answer")
+        ollama.assert_not_called()
+        client.models.generate_content.assert_called_once()
+
+    def test_ollama_only_mode_does_not_fall_back_to_gemini(self):
+        with (
+            patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"}),
+            patch.object(
+                llm, "_generate_ollama_content",
+                side_effect=ConnectionError("Ollama is unavailable"),
+            ),
+            patch.object(llm.genai, "Client") as gemini_client,
+            self.assertRaisesRegex(
+                RuntimeError, "Ollama answer generation failed"
+            ),
+        ):
+            llm.generate_answer(
+                "Question", "English", "Evidence", llm_mode="ollama"
+            )
+
+        gemini_client.assert_not_called()
+
     def test_invalid_ollama_json_falls_back_to_gemini(self):
         response = Mock(
             text='{"answer":"Fallback answer","citations":[{"chunk_db_id":18}]}'
@@ -1085,10 +1126,13 @@ class QueryRequestFilterTests(unittest.TestCase):
 
         self.assertEqual(request.line_id, "01001065a")
         self.assertIsNone(request.book_number)
+        self.assertEqual(request.llm_mode, "ollama_fallback")
         with self.assertRaises(ValueError):
             QueryRequest(question="Question", parvan=100)
         with self.assertRaises(ValueError):
             QueryRequest(question="Question", line_id="01001065")
+        with self.assertRaises(ValueError):
+            QueryRequest(question="Question", llm_mode="invalid")
 
 
 class SourceScopeTests(unittest.TestCase):

@@ -11,6 +11,7 @@ from google import genai
 from google.genai import types
 
 from app import config
+from app.schemas import LlmMode
 
 logger = logging.getLogger(__name__)
 _GEMINI_RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
@@ -160,8 +161,21 @@ def _generate_with_fallback(
     contents: str,
     parse_response: Callable[[str], _ResponseT],
     operation: str,
+    llm_mode: LlmMode,
     fallback_if: Callable[[_ResponseT], bool] | None = None,
 ) -> _ResponseT:
+    if llm_mode == "gemini":
+        try:
+            return parse_response(
+                _generate_gemini_content(system_instruction, contents)
+            )
+        except Exception as error:
+            raise RuntimeError(
+                f"Gemini {operation} generation failed"
+            ) from error
+    if llm_mode not in {"ollama", "ollama_fallback"}:
+        raise ValueError(f"Unsupported LLM mode: {llm_mode}")
+
     ollama_failure: Exception
     try:
         ollama_result = parse_response(
@@ -172,6 +186,10 @@ def _generate_with_fallback(
         raise RuntimeError("Ollama response did not cite retrieved evidence")
     except Exception as error:
         ollama_failure = error
+        if llm_mode == "ollama":
+            raise RuntimeError(
+                f"Ollama {operation} generation failed"
+            ) from ollama_failure
         logger.warning(
             "Ollama %s failed (%s); trying Gemini fallback",
             operation,
@@ -194,7 +212,9 @@ def _generate_with_fallback(
 
 
 def rewrite_query_for_sanskrit(
-    question: str, input_language: str
+    question: str,
+    input_language: str,
+    llm_mode: LlmMode = "ollama_fallback",
 ) -> list[str] | None:
     """Create a source-language retrieval query for Sanskrit/IAST documents."""
 
@@ -236,6 +256,7 @@ def rewrite_query_for_sanskrit(
         f"Input language: {input_language}\nUser question: {question}",
         parse_queries,
         "Sanskrit query rewrite",
+        llm_mode,
     )
 
 
@@ -260,7 +281,12 @@ def _parse_generated_answer(response_text: str) -> GeneratedAnswer:
     return GeneratedAnswer(answer=answer, cited_chunk_ids=cited_ids)
 
 
-def generate_answer(question: str, language: str, context: str) -> GeneratedAnswer:
+def generate_answer(
+    question: str,
+    language: str,
+    context: str,
+    llm_mode: LlmMode = "ollama_fallback",
+) -> GeneratedAnswer:
     context_chunk_ids = {
         int(chunk_id)
         for chunk_id in re.findall(r"\[chunk_db_id=(\d+)\s*\|", context)
@@ -289,7 +315,6 @@ def generate_answer(question: str, language: str, context: str) -> GeneratedAnsw
         ]
         return (
             bool(context_chunk_ids)
-            and bool(os.getenv("GEMINI_API_KEY"))
             and (
                 not context_chunk_ids.intersection(answer.cited_chunk_ids)
                 or len(answer_sentences) < 3
@@ -314,5 +339,6 @@ def generate_answer(question: str, language: str, context: str) -> GeneratedAnsw
         ),
         _parse_generated_answer,
         "answer",
+        llm_mode,
         fallback_if=needs_gemini_fallback,
     )

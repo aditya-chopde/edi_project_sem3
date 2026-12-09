@@ -13,6 +13,7 @@ DocumentStatus = Literal[
     "indexed",
     "failed",
 ]
+LlmMode = Literal["gemini", "ollama", "ollama_fallback"]
 
 
 class DocumentOut(BaseModel):
@@ -37,6 +38,7 @@ class DocumentOut(BaseModel):
 class QueryRequest(BaseModel):
     question: str = Field(min_length=1, max_length=10_000)
     answer_language: Optional[str] = Field(default=None, max_length=64)
+    llm_mode: LlmMode = "ollama_fallback"
     book_number: Optional[str] = Field(default=None, pattern=r"^\d{2}$")
     parvan: Optional[int] = Field(default=None, ge=0, le=99)
     line_id: Optional[str] = Field(default=None, pattern=r"^\d{8}[A-Za-z]$")
