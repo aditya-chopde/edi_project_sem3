@@ -95,6 +95,16 @@ def _contextual_retrieval_query(
     return f"Recent conversation:\n{conversation}\nFollow-up question: {question}"
 
 
+def _merge_ranked_lists(rank_lists: Sequence[Sequence[int]]) -> list[int]:
+    best_ranks: dict[int, int] = {}
+    for ranked_list in rank_lists:
+        for rank, chunk_id in enumerate(ranked_list, start=1):
+            best_ranks[chunk_id] = min(
+                rank, best_ranks.get(chunk_id, rank)
+            )
+    return sorted(best_ranks, key=lambda chunk_id: (best_ranks[chunk_id], chunk_id))
+
+
 def _asks_about_dhritarashtra_narrator(question: str) -> bool:
     normalized = question.casefold()
     asks_about_narrator = any(
@@ -551,7 +561,10 @@ def answer_query(
                 )
             )
     fusion_started_at = perf_counter()
-    ranked_lists = [*dense_lists, *sparse_lists]
+    ranked_lists = [
+        _merge_ranked_lists(dense_lists),
+        _merge_ranked_lists(sparse_lists),
+    ]
     narrator_evidence_ids = {
         int(chunk.id) for chunk in narrator_evidence if chunk.id is not None
     }
@@ -592,7 +605,7 @@ def answer_query(
     ]
     fusion_elapsed = perf_counter() - fusion_started_at
     rerank_started_at = perf_counter()
-    rerank_query = "\n".join(retrieval_queries)
+    rerank_query = contextual_query or question
     reranked = rerank(
         rerank_query,
         fused_chunks,

@@ -207,6 +207,17 @@ class StructuralChunkingTests(unittest.TestCase):
 
 
 class RerankingTests(unittest.TestCase):
+    def test_query_variants_merge_by_best_rank_without_multiplying_votes(self):
+        merged = retrieval._merge_ranked_lists(
+            [
+                [12, 14, 16],
+                [14, 12, 18],
+                [16, 14, 12],
+            ]
+        )
+
+        self.assertEqual(merged, [12, 14, 16, 18])
+
     def test_cross_encoder_scores_return_highest_candidates(self):
         chunks = [
             Chunk(
@@ -789,7 +800,7 @@ class CrossLanguageRetrievalTests(unittest.TestCase):
                         retrieval,
                         "rerank",
                         return_value=[(chunk.id, 0.9)],
-                    ),
+                    ) as rerank_mock,
                     patch.object(
                         retrieval,
                         "generate_answer",
@@ -809,6 +820,7 @@ class CrossLanguageRetrievalTests(unittest.TestCase):
                     ["gāṇḍīvam hasta", "गाण्डीवं हस्तात्"],
                 )
                 self.assertEqual(sparse.call_count, 3)
+                self.assertEqual(rerank_mock.call_args.args[0], question)
                 self.assertEqual(response.used_chunk_ids, [chunk.id])
         finally:
             engine.dispose()
