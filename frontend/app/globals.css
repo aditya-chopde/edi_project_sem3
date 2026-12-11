@@ -378,3 +378,63 @@ html.theme-transition *::after {
     box-shadow: 0 12px 32px #00000059;
   }
 }
+
+.auth-error {
+  margin: 0;
+  color: #a53e32;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.auth-spinner {
+  animation: auth-spin 1s linear infinite;
+}
+
+@keyframes auth-spin {
+  to { transform: rotate(360deg); }
+}
+
+.dark .auth-error {
+  color: #ef8d7e;
+}
+
+.workspace-auth-state {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: #f7f5f0;
+  color: #193649;
+}
+
+.workspace-auth-state section {
+  width: min(100%, 420px);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.workspace-auth-state h1,
+.workspace-auth-state p {
+  margin: 0;
+}
+
+.workspace-auth-state p {
+  color: #718087;
+  line-height: 1.6;
+}
+
+.workspace-auth-state a {
+  color: #a6663d;
+  text-align: center;
+}
+
+.itihasa-account-name {
+  color: #667780;
+  font-size: 11px;
+}
+
+.dark .workspace-auth-state {
+  background: #11161b;
+  color: #eae6dd;
+}

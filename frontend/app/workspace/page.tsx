@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   ArrowUp,
   BookOpen,
@@ -14,6 +16,7 @@ import {
   Globe2,
   Library,
   LoaderCircle,
+  LogOut,
   Menu,
   MessageSquarePlus,
   MoreHorizontal,
@@ -38,6 +41,8 @@ import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import {
   api,
+  ApiError,
+  setAccessToken,
   type ApiDocument,
   type ApiHealth,
   type LlmMode,
@@ -57,7 +62,6 @@ import "./chat.css";
 
 type WorkspaceView = "chat" | "archive" | "research" | "settings";
 
-const STORAGE_KEY = "itihasa-ai-conversations-v1";
 const LLM_MODE_STORAGE_KEY = "itihasa-ai-llm-mode-v1";
 const responseLanguages: ResponseLanguage[] = [
   "Auto",
@@ -957,15 +961,16 @@ function SettingsView({
         </select>
       </div>
       <div className="itihasa-settings-card">
-        <div><strong>Clear local chat history</strong><p>Remove all conversations saved in this browser. This cannot be undone.</p></div>
+        <div><strong>Clear account chat history</strong><p>Remove all conversations saved to your account. This cannot be undone.</p></div>
         <Button className="itihasa-clear-button" onClick={onClear}>Clear history</Button>
       </div>
-      <div className="itihasa-honesty-card"><CircleHelp size={18} /><p>Documents attached to a question are uploaded to the backend and indexed before that question is searched. Chat history remains local to this browser.</p></div>
+      <div className="itihasa-honesty-card"><CircleHelp size={18} /><p>Documents attached to a question are uploaded to the backend and indexed before that question is searched. Your chat history is saved to your account in the local database.</p></div>
     </section>
   );
 }
 
 export default function WorkspacePage() {
+  const router = useRouter();
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [view, setView] = useState<WorkspaceView>("chat");
@@ -978,7 +983,10 @@ export default function WorkspacePage() {
   const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [toast, setToast] = useState<{ message: string; type: "success" | "error" } | null>(null);
-  const [loaded, setLoaded] = useState(false);
+  const [chatStorageReady, setChatStorageReady] = useState(false);
+  const [authUser, setAuthUser] = useState<{ id: string; username: string } | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authLoadAttempt, setAuthLoadAttempt] = useState(0);
   const [documents, setDocuments] = useState<ApiDocument[]>([]);
   const [documentsLoading, setDocumentsLoading] = useState(true);
   const [documentsError, setDocumentsError] = useState<string | null>(null);
@@ -991,65 +999,96 @@ export default function WorkspacePage() {
     messageId: string;
     controller: AbortController;
   } | null>(null);
+  const savedChatSnapshots = useRef(new Map<string, string>());
+  const chatSaveQueue = useRef<Promise<void>>(Promise.resolve());
+  const chatSyncTimer = useRef<number | null>(null);
 
   useEffect(() => {
-    try {
-      const stored = window.localStorage.getItem(STORAGE_KEY);
-      if (stored) {
-        const parsed: unknown = JSON.parse(stored);
-        if (Array.isArray(parsed)) {
-          const containsDemoSources = parsed.some(
-            (conversation) =>
-              typeof conversation === "object" &&
-              conversation !== null &&
-              "messages" in conversation &&
-              Array.isArray(conversation.messages) &&
-              conversation.messages.some(
-                (message: unknown) =>
-                  typeof message === "object" &&
-                  message !== null &&
-                  "sources" in message &&
-                  Array.isArray(message.sources) &&
-                  message.sources.some(
-                    (source: unknown) =>
-                      typeof source === "object" &&
-                      source !== null &&
-                      "isIllustrative" in source &&
-                      source.isIllustrative === true,
-                  ),
-              ),
-          );
-          if (containsDemoSources) {
-            window.localStorage.removeItem(STORAGE_KEY);
-            setToast({
-              message: "Old demonstration chats were cleared; new answers use live sources.",
-              type: "success",
-            });
-          } else {
-            setConversations(parsed as Conversation[]);
-          }
-        } else {
-          console.error("Stored chat history has an invalid format.");
-          setToast({ message: "Saved chat history could not be read.", type: "error" });
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const user = await api.auth.me(controller.signal);
+        const storedChats = await api.chats.list(controller.signal);
+        if (controller.signal.aborted) return;
+        const restoredChats = storedChats.map((conversation) => ({
+          ...conversation,
+          messages: conversation.messages.map((message) =>
+            ["pending", "uploading", "indexing", "querying"].includes(message.status)
+              ? {
+                  ...message,
+                  status: "failed" as const,
+                  progressDetail: undefined,
+                  errorDetails: message.errorDetails ?? "This response was interrupted.",
+                }
+              : message,
+          ),
+        }));
+        savedChatSnapshots.current = new Map(
+          restoredChats.map((chat) => [chat.id, JSON.stringify(chat)]),
+        );
+        setAuthUser(user);
+        setConversations(restoredChats);
+        setAuthError(null);
+        setChatStorageReady(true);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (error instanceof ApiError && error.status === 401) {
+          setAccessToken(null);
+          router.replace("/auth/sign-in");
+          return;
         }
+        setAuthError(apiErrorMessage(error));
       }
-    } catch (error) {
-      console.error("Could not read saved chat history.", error);
-      setToast({ message: "Saved chat history could not be read.", type: "error" });
-    } finally {
-      setLoaded(true);
-    }
-  }, []);
+    })();
+    return () => controller.abort();
+  }, [authLoadAttempt, router]);
 
   useEffect(() => {
-    if (!loaded) return;
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(conversations));
-    } catch (error) {
-      console.error("Could not save chat history.", error);
-      setToast({ message: "Chat history could not be saved in this browser.", type: "error" });
-    }
-  }, [conversations, loaded]);
+    if (!chatStorageReady) return;
+    const snapshot = conversations;
+    chatSyncTimer.current = window.setTimeout(() => {
+      chatSyncTimer.current = null;
+      const currentSnapshots = new Map(
+        snapshot.map((conversation) => [conversation.id, JSON.stringify(conversation)]),
+      );
+      const deletedIds = [...savedChatSnapshots.current.keys()].filter(
+        (id) => !currentSnapshots.has(id),
+      );
+      const changedConversations = snapshot.filter(
+        (conversation) =>
+          savedChatSnapshots.current.get(conversation.id) !==
+          currentSnapshots.get(conversation.id),
+      );
+      chatSaveQueue.current = chatSaveQueue.current
+        .catch(() => undefined)
+        .then(async () => {
+          for (const id of deletedIds) {
+            await api.chats.delete(id);
+            savedChatSnapshots.current.delete(id);
+          }
+          for (const conversation of changedConversations) {
+            await api.chats.save(conversation);
+            savedChatSnapshots.current.set(
+              conversation.id,
+              currentSnapshots.get(conversation.id) ?? "",
+            );
+          }
+        })
+        .catch((error: unknown) => {
+          console.error("Could not sync conversations to the account.", error);
+          setToast({
+            message: `Chat changes could not be saved: ${apiErrorMessage(error)}`,
+            type: "error",
+          });
+        });
+    }, 350);
+    return () => {
+      if (chatSyncTimer.current !== null) {
+        window.clearTimeout(chatSyncTimer.current);
+        chatSyncTimer.current = null;
+      }
+    };
+  }, [chatStorageReady, conversations]);
 
   useEffect(() => {
     try {
@@ -1410,11 +1449,65 @@ export default function WorkspacePage() {
       showToast("There are no conversations to clear.");
       return;
     }
-    if (!window.confirm("Delete all conversations saved in this browser?")) return;
+    if (!window.confirm("Delete all conversations saved to your account?")) return;
     if (activeGeneration.current) stopGeneration();
-    setConversations([]);
-    setSelectedId(null);
-    showToast("Local chat history cleared.");
+    if (chatSyncTimer.current !== null) {
+      window.clearTimeout(chatSyncTimer.current);
+      chatSyncTimer.current = null;
+    }
+    const clearRequest = chatSaveQueue.current
+      .catch(() => undefined)
+      .then(() => api.chats.clear());
+    chatSaveQueue.current = clearRequest.then(
+      () => undefined,
+      () => undefined,
+    );
+    void clearRequest
+      .then(() => {
+        savedChatSnapshots.current.clear();
+        setConversations([]);
+        setSelectedId(null);
+        showToast("Account chat history cleared.");
+      })
+      .catch((error: unknown) => {
+        showToast(`Could not clear chat history: ${apiErrorMessage(error)}`, "error");
+      });
+  };
+
+  const signOut = async () => {
+    if (activeGeneration.current) stopGeneration();
+    setChatStorageReady(false);
+    if (chatSyncTimer.current !== null) {
+      window.clearTimeout(chatSyncTimer.current);
+      chatSyncTimer.current = null;
+    }
+    try {
+      const signOutRequest = chatSaveQueue.current
+        .catch(() => undefined)
+        .then(async () => {
+          try {
+            for (const conversation of conversations) {
+              await api.chats.save(conversation);
+            }
+          } finally {
+            await api.auth.logout();
+          }
+        });
+      chatSaveQueue.current = signOutRequest.then(
+        () => undefined,
+        () => undefined,
+      );
+      await signOutRequest;
+    } catch (error) {
+      console.error("Could not complete sign-out cleanly.", error);
+    } finally {
+      setAccessToken(null);
+      savedChatSnapshots.current.clear();
+      setAuthUser(null);
+      setConversations([]);
+      setSelectedId(null);
+      router.replace("/auth/sign-in");
+    }
   };
 
   const copyText = async (text: string) => {
@@ -1519,6 +1612,35 @@ export default function WorkspacePage() {
 
   const lastAssistantId = [...messages].reverse().find((message) => message.role === "assistant")?.id;
 
+  if (!chatStorageReady) {
+    return (
+      <main className="workspace-auth-state">
+        <section>
+          <div className="eyebrow accent-label">YOUR RESEARCH WORKSPACE</div>
+          <h1>{authError ? "Could not load your account." : "Opening your workspace…"}</h1>
+          {authError ? (
+            <>
+              <p>{authError}</p>
+              <button
+                className="auth-submit"
+                onClick={() => {
+                  setAuthError(null);
+                  setAuthLoadAttempt((attempt) => attempt + 1);
+                }}
+                type="button"
+              >
+                Try again
+              </button>
+              <Link href="/auth/sign-in">Return to sign in</Link>
+            </>
+          ) : (
+            <p>Checking your account and loading your saved conversations.</p>
+          )}
+        </section>
+      </main>
+    );
+  }
+
   return (
     <div className="itihasa-app-shell">
       <Sidebar
@@ -1546,11 +1668,15 @@ export default function WorkspacePage() {
           {view === "chat" ? (
             <div className="itihasa-header-actions">
               <LanguageSelect language={language} onChange={setLanguage} />
+              <span className="itihasa-account-name">{authUser?.username}</span>
+              <IconButton label="Sign out" onClick={() => void signOut()}><LogOut size={17} /></IconButton>
               <ThemeToggle />
               <IconButton label="Start a new chat" onClick={newChat}><MessageSquarePlus size={17} /></IconButton>
             </div>
           ) : (
             <div className="itihasa-header-actions">
+              <span className="itihasa-account-name">{authUser?.username}</span>
+              <IconButton label="Sign out" onClick={() => void signOut()}><LogOut size={17} /></IconButton>
               <ThemeToggle />
               <IconButton label="Back to chat" onClick={newChat}><MessageSquarePlus size={17} /></IconButton>
             </div>

@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -89,3 +89,50 @@ class HealthResponse(BaseModel):
 class HomeResponse(BaseModel):
     status: str
     message: str
+
+
+class Credentials(BaseModel):
+    username: str = Field(min_length=3, max_length=32, pattern=r"^[A-Za-z0-9_.-]+$")
+    password: str = Field(min_length=8, max_length=128)
+
+
+class UserOut(BaseModel):
+    id: str
+    username: str
+
+
+class AuthTokenOut(BaseModel):
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    user: UserOut
+
+
+class ChatMessageData(BaseModel):
+    id: str = Field(min_length=1, max_length=128)
+    conversationId: str = Field(min_length=1, max_length=128)
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=100_000)
+    timestamp: int = Field(ge=0)
+    status: Literal[
+        "pending", "uploading", "indexing", "querying",
+        "completed", "stopped", "failed",
+    ]
+    sources: list[dict[str, Any]] = Field(default_factory=list, max_length=50)
+    language: str = Field(min_length=1, max_length=32)
+    errorDetails: Optional[str] = Field(default=None, max_length=2_000)
+    progressDetail: Optional[str] = Field(default=None, max_length=500)
+    responseTimeMs: Optional[int] = Field(default=None, ge=0)
+    attachment: Optional[dict[str, Any]] = None
+    feedback: Optional[Literal["up", "down"]] = None
+
+
+class ChatUpsertRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=80)
+    pinned: bool = False
+    saved: bool = False
+    timestamp: int = Field(ge=0)
+    messages: list[ChatMessageData] = Field(max_length=500)
+
+
+class ChatConversationOut(ChatUpsertRequest):
+    id: str

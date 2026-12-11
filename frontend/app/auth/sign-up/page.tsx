@@ -1,7 +1,8 @@
 'use client'
 
 import Link from 'next/link'
-import { ArrowLeft, ArrowRight, BookOpen } from 'lucide-react'
+import { ArrowLeft, BookOpen } from 'lucide-react'
+import { AuthForm } from '@/components/auth-form'
 import { ThemeToggle } from '@/components/theme-toggle'
 
 export default function SignUpPage() {
@@ -32,13 +33,7 @@ export default function SignUpPage() {
           <div className="eyebrow accent-label">GET STARTED</div>
           <h2>Create your account</h2>
           <p className="auth-intro">Join a quieter, deeper way to search the past.</p>
-          <p className="terms-copy">
-            Account creation is not connected yet. You can still use the chat in testing
-            mode; no account details are needed or collected.
-          </p>
-          <Link className="auth-submit" href="/workspace">
-            Continue to workspace <ArrowRight data-icon="inline-end" />
-          </Link>
+          <AuthForm mode="register" />
           <p className="auth-switch">Already have an account? <Link href="/auth/sign-in">Sign in</Link></p>
         </div>
       </section>

@@ -9,6 +9,16 @@ python -m pip install -r requirements.txt
 uvicorn app.main:app --reload
 ```
 
+The frontend provides **Sign up** and **Sign in** using a username and password. Usernames
+must be 3–32 letters, digits, `.`, `_`, or `-`; passwords must be 8–128 characters. User
+accounts, hashed tokens, and each user's conversations are stored in the active SQLite DB,
+`backend/dataset/itihasa.db`. Chat API routes require a bearer token and prevent access to
+other users' conversations. The frontend keeps the current token in browser `localStorage`;
+logging out revokes it. Previous browser-only chats are not imported automatically.
+
+The authentication feature does not currently restrict document upload/list/delete, query,
+health, or API tester endpoints; those APIs remain public.
+
 Choose the language-model pipeline in the frontend under **Settings → Language model**:
 Gemini only, Ollama only, or Ollama with Gemini fallback. The selection is saved in that
 browser and applies to answers and Sanskrit query rewriting. Gemini modes require

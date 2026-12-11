@@ -233,6 +233,28 @@ Base URL (default): `http://localhost:8000` · OpenAPI Swagger UI: `GET /docs`
 | `GET` | `/health` | None | Live index health counts | `HealthResponse`: `{"status": "ok", "dense_vectors": int, "sparse_docs": int}` |
 | `GET` | `/api-test` | None | HTML/JS API testing page (`include_in_schema=False`) | `text/html` |
 
+### Authentication & Chat Module
+
+The frontend account flow uses username/password credentials with 3–32 character usernames
+and 8–128 character passwords. Passwords are stored as salted scrypt hashes. Successful
+registration and login issue bearer tokens; SQLite stores only token digests, and tokens
+expire after 30 days. Authenticated chat endpoints scope every read, update, and delete to
+the current account.
+
+| Method | Endpoint | Auth | Purpose |
+|---|---|---|---|
+| `POST` | `/api/auth/register` | None | Create an account and return a bearer token |
+| `POST` | `/api/auth/login` | None | Authenticate and return a bearer token |
+| `GET` | `/api/auth/me` | Bearer | Return current account |
+| `POST` | `/api/auth/logout` | Bearer | Revoke current token |
+| `GET` | `/api/chats` | Bearer | List current account's conversations |
+| `PUT` | `/api/chats/{conversation_id}` | Bearer | Create or update an owned conversation |
+| `DELETE` | `/api/chats/{conversation_id}` | Bearer | Delete an owned conversation |
+| `DELETE` | `/api/chats` | Bearer | Delete all current account conversations |
+
+Existing browser-local chat history is not migrated automatically. Document management,
+query, health, and API tester endpoints remain unauthenticated.
+
 ### Document Management Module (`/api/documents`)
 
 #### `POST /api/documents/upload`
@@ -324,7 +346,32 @@ The active database (`backend/dataset/itihasa.db`) uses SQLite managed via SQLMo
 
 ```mermaid
 erDiagram
+    USER ||--o{ AUTH_TOKEN : "has sessions"
+    USER ||--o{ CHAT_CONVERSATION : "owns"
     DOCUMENT ||--o{ CHUNK : "has many (cascade delete-orphan)"
+
+    USER {
+        varchar id PK "UUID string"
+        varchar username UK "Case-insensitive, 3..32 characters"
+        varchar password_hash "Salted scrypt hash"
+        datetime created_at
+    }
+
+    AUTH_TOKEN {
+        varchar token_hash PK "SHA-256 bearer-token digest"
+        varchar user_id FK
+        integer expires_at "Unix timestamp"
+    }
+
+    CHAT_CONVERSATION {
+        varchar id PK
+        varchar user_id FK
+        varchar title
+        boolean pinned
+        boolean saved
+        integer timestamp
+        json messages
+    }
 
     DOCUMENT {
         varchar id PK "UUID string"

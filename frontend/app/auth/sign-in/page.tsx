@@ -1,7 +1,8 @@
 'use client'
 
 import Link from 'next/link'
-import { ArrowLeft, ArrowRight, BookOpen } from 'lucide-react'
+import { ArrowLeft, BookOpen } from 'lucide-react'
+import { AuthForm } from '@/components/auth-form'
 import { ThemeToggle } from '@/components/theme-toggle'
 
 export default function SignInPage() {
@@ -28,13 +29,7 @@ export default function SignInPage() {
           <div className="eyebrow accent-label">WELCOME BACK</div>
           <h2>Sign in to Itihasa</h2>
           <p className="auth-intro">Pick up your research where you left off.</p>
-          <p className="terms-copy">
-            Authentication is not connected yet. Continue in testing mode to use the chat;
-            no credentials are needed or collected.
-          </p>
-          <Link className="auth-submit" href="/workspace">
-            Continue to workspace <ArrowRight data-icon="inline-end" />
-          </Link>
+          <AuthForm mode="login" />
           <p className="auth-switch">New to Itihasa? <Link href="/auth/sign-up">Create an account</Link></p>
         </div>
       </section>

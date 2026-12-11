@@ -194,6 +194,14 @@ Itihasa AI implements 15 distinct algorithmic and heuristic components across in
 | `GET` | `/` | Welcome status (`HomeResponse`) |
 | `GET` | `/health` | Live dense vector & sparse document counts (`HealthResponse`) |
 | `GET` | `/api-test` | Built-in HTML/JS API testing page |
+| `POST` | `/api/auth/register` | Create an account and issue a bearer token |
+| `POST` | `/api/auth/login` | Sign in and issue a bearer token |
+| `GET` | `/api/auth/me` | Return the authenticated account |
+| `POST` | `/api/auth/logout` | Revoke the current bearer token |
+| `GET` | `/api/chats` | List the authenticated user's conversations |
+| `PUT` | `/api/chats/{conversation_id}` | Create or update an owned conversation |
+| `DELETE` | `/api/chats/{conversation_id}` | Delete an owned conversation |
+| `DELETE` | `/api/chats` | Clear the authenticated user's conversations |
 | `POST` | `/api/documents/upload` | Multipart document upload (`202 Accepted`, SHA-256 dedup) |
 | `GET` | `/api/documents` | List all documents (`created_at DESC`) |
 | `GET` | `/api/documents/{document_id}` | Poll ingestion status & progress (`0–100%`) |
@@ -202,9 +210,17 @@ Itihasa AI implements 15 distinct algorithmic and heuristic components across in
 
 ### Database Schema
 
-Two SQLModel/SQLite tables in `backend/dataset/itihasa.db`:
+The active SQLite database is `backend/dataset/itihasa.db`. It stores:
 - **`document`**: `id` (PK), `title`, `filename`, `file_type`, `content_sha256` (unique partial index), `language`, `historical_period`, `source_url`, `status`, `progress_percent`, `progress_detail`, `error`, `num_pages`, `num_chunks`, `created_at`.
 - **`chunk`**: `id` (PK), `document_id` (FK → `document.id`, cascade delete), `chunk_index`, `text`, `page_start`, `page_end`, `language`, `book_number`, `parvan`, `line_id`, `line_ids` (JSON), `section_header`.
+- **`user`**: account ID, unique username, scrypt password hash, and creation time.
+- **`authtoken`**: SHA-256 bearer-token digest, owning user ID, and expiry time.
+- **`chatconversation`**: conversation metadata, JSON messages, and owning user ID.
+
+Usernames are case-insensitive and must contain 3–32 letters, digits, `.`, `_`, or `-`.
+Passwords must be 8–128 characters. Chats require a valid bearer token and are isolated by
+owner; the frontend stores the token in browser `localStorage`. Existing browser-local chat
+history is not automatically imported into a new account.
 
 > Full request/response schemas, validation regexes, and ER diagram are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -385,7 +401,8 @@ python scripts/benchmark_embedding_batches.py --passages 64 --trials 2 --batch-s
 - **Memory Footprint:** The in-memory FAISS index (`929 MB`), BM25 object + tokenized corpus (`607 MB`), and loaded transformer weights (`multilingual-e5-base` + `bge-reranker-v2-m3`) require multi-GB RAM at runtime.
 
 ### Security Posture (Verified)
-- **No Backend Authentication:** All `/api/documents/*`, `/api/query`, and `/api-test` endpoints are unauthenticated. The `/auth/sign-in` and `/auth/sign-up` UI routes explicitly operate in testing mode.
+- **Authentication:** Account registration, login, current-user, and logout endpoints are available under `/api/auth`. Passwords are stored as salted scrypt hashes; only SHA-256 token digests are stored in SQLite. Tokens expire after 30 days and can be revoked at logout. Chat endpoints require bearer authentication and enforce per-user ownership.
+- **Unauthenticated RAG APIs:** `/api/documents/*`, `/api/query`, `/api-test`, and system health endpoints remain unauthenticated. The account feature protects workspace access and chat persistence, but does not restrict direct access to corpus or query APIs.
 - **Input & Output Guardrails:** `schemas.py` enforces regex patterns (`line_id`, `book_number`), bounds (`question` $\le 10,000$ chars, `history` $\le 6$ turns), and strict `Literal` modes. `_safe_filename()` sanitizes uploaded filenames to prevent path traversal. Server-side citation filtering drops ungrounded chunk IDs, and the LLM system prompt instructs the model to treat chat history as untrusted context.
 - **Remaining Risks:** No upload file-size limit is enforced on `POST /api/documents/upload` (memory/disk exhaustion risk on untrusted networks); no rate limiting is present; `pickle` is used for local `bm25.pkl` / `faiss_meta.pkl` persistence (safe only when `backend/dataset/index/` is trusted).
 
@@ -403,7 +420,7 @@ python scripts/benchmark_embedding_batches.py --passages 64 --trials 2 --batch-s
 
 - Add a `.csv` parser in `backend/app/services/extraction.py` (or remove `.csv` from `SUPPORTED_EXTENSIONS`).
 - Add chunk-level or verse-level citation anchors in UI `SourceCard`s (exposing `line_id` and `section_header` alongside `page_start`).
-- Implement real authentication/session persistence for `/auth/sign-in` and `/auth/sign-up`, plus upload size limits and API rate limiting.
+- Add upload size limits and API rate limiting; optionally require authentication for document and query APIs before exposing the service to untrusted networks.
 - Replace `rank_bm25` full-corpus rebuilds with an incremental inverted index (e.g., SQLite FTS5 or Tantivy/BM25S) and optionally switch FAISS to `IndexIVFFlat`/`HNSW` as the corpus scales past 1M+ chunks.
 - Add adaptive thresholding (e.g., Sauvola) for degraded palm-leaf/manuscript scans.
 
