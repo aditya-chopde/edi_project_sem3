@@ -297,7 +297,11 @@ query, health, and API tester endpoints remain unauthenticated.
     "question": "string (1..10000 chars, required)",
     "answer_language": "string | null (max 64 chars, optional)",
     "history": [
-      { "role": "user | assistant", "content": "string (1..2000 chars)" }
+      {
+        "role": "user | assistant",
+        "content": "string (1..2000 chars)",
+        "source_chunk_ids": [123]
+      }
     ],
     "llm_mode": "ollama_fallback | gemini | ollama",
     "book_number": "string matching ^\\d{2}$ | null",
@@ -306,7 +310,8 @@ query, health, and API tester endpoints remain unauthenticated.
     "section_header": "string (max 256 chars) | null"
   }
   ```
-  - `history` is bounded to at most `6` turns (`max_length=6`), and retrieval uses at most the last `4` turns when a follow-up reference is detected.
+  - `history` is bounded to at most `6` turns (`max_length=6`), and retrieval uses at most the last `6` turns when a follow-up reference is detected.
+  - Assistant turns may include up to `8` previously cited chunk IDs. For follow-ups, these IDs are reloaded from the database as retrieval candidates; chat text is context only, not historical evidence.
 - **Response (`200 OK`, `QueryResponse`):**
   ```json
   {

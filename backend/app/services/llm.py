@@ -308,6 +308,11 @@ def generate_answer(
         "निर्धारित नहीं किया जा सकता",
         "पुरावा नाही",
         "निश्चित सांगता येत नाही",
+        "available sources se",
+        "jawab establish nahi",
+        "sawal ka jawab",
+        "nahi ho saka",
+        "nahi mil saka",
     )
 
     def needs_gemini_fallback(answer: GeneratedAnswer) -> bool:
@@ -336,11 +341,17 @@ def generate_answer(
         if history_text
         else ""
     )
+    language_instruction = (
+        "Selected answer language: Hinglish. Write Hindi in Latin script and "
+        "mix in natural English terms where appropriate.\n"
+        if language.casefold() == "hinglish"
+        else f"Selected answer language: {language}\n"
+    )
     return _generate_with_fallback(
         SYSTEM_PROMPT,
         (
             f"{conversation_context}"
-            f"Selected answer language: {language}\n"
+            f"{language_instruction}"
             "Answer concisely while giving enough context to be useful. Lead "
             "with the relevant fact supported by the evidence. If only part of "
             "the question is supported, answer that part first and then state "

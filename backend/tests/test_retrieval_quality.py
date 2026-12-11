@@ -425,6 +425,85 @@ class RerankingTests(unittest.TestCase):
 
 
 class FollowUpRetrievalTests(unittest.TestCase):
+    def test_follow_up_retrieves_prior_cited_evidence_for_short_reference(self):
+        engine = _memory_engine()
+        try:
+            with Session(engine) as session:
+                session.add(
+                    Document(
+                        id="dronacharya-notes",
+                        title="Mahabharata key characters",
+                        filename="characters.txt",
+                        file_type=".txt",
+                        language="unknown",
+                    )
+                )
+                evidence = Chunk(
+                    document_id="dronacharya-notes",
+                    chunk_index=0,
+                    text="Dronacharya was the father of Ashwatthama.",
+                    page_start=1,
+                    page_end=1,
+                    language="en",
+                )
+                session.add(evidence)
+                session.commit()
+                assert evidence.id is not None
+                evidence_id = int(evidence.id)
+                history = [
+                    ConversationTurn(
+                        role="user", content="Who was Dronacharya?"
+                    ),
+                    ConversationTurn(
+                        role="assistant",
+                        content="He was a teacher and the father of Ashwatthama.",
+                        source_chunk_ids=[evidence_id],
+                    ),
+                ]
+
+                with (
+                    patch.object(
+                        retrieval, "rewrite_query_for_sanskrit", return_value=None
+                    ),
+                    patch.object(
+                        retrieval,
+                        "search_dense_many",
+                        side_effect=lambda queries, top_k, allowed_ids=None: [
+                            [] for _ in queries
+                        ],
+                    ),
+                    patch.object(retrieval, "search_sparse", return_value=[]),
+                    patch.object(
+                        retrieval,
+                        "rerank",
+                        side_effect=lambda query, candidates, top_k: [
+                            (chunk.id, 0.9) for chunk in candidates[:top_k]
+                        ],
+                    ) as rerank,
+                    patch.object(
+                        retrieval,
+                        "generate_answer",
+                        return_value=GeneratedAnswer(
+                            answer="Ashwatthama was Dronacharya's son.",
+                            cited_chunk_ids=[evidence_id],
+                        ),
+                    ),
+                ):
+                    response = retrieval.answer_query(
+                        session,
+                        "Who was his son?",
+                        "English",
+                        conversation_history=history,
+                    )
+
+                self.assertIn("Dronacharya", rerank.call_args.args[0])
+                self.assertEqual(response.used_chunk_ids, [evidence_id])
+                self.assertEqual(
+                    response.citations[0].chunk_db_id, evidence_id
+                )
+        finally:
+            engine.dispose()
+
     def test_follow_up_context_guides_retrieval_and_is_forwarded_to_generation(self):
         engine = _memory_engine()
         history = [
@@ -773,7 +852,13 @@ class CrossLanguageRetrievalTests(unittest.TestCase):
 
                 with (
                     patch.object(
-                        retrieval, "_detect_language", return_value="en"
+                        retrieval,
+                        "_detect_language",
+                        side_effect=lambda question: (
+                            "hinglish"
+                            if question == "Dronacharya ka beta kaun tha?"
+                            else "en"
+                        ),
                     ),
                     patch.object(
                         retrieval,
@@ -1119,6 +1204,24 @@ class SanskritQueryRewriteTests(unittest.TestCase):
         self.assertIn("assistant: Arjuna married Subhadra.", prompt)
         self.assertIn("it is not historical evidence and must not be cited", prompt)
 
+    def test_hinglish_answer_instruction_requires_latin_script(self):
+        response = (
+            '{"answer":"Dronacharya ka beta Ashwatthama tha.",'
+            '"citations":[{"chunk_db_id":12}]}'
+        )
+        with patch.object(
+            llm, "_generate_ollama_content", return_value=response
+        ) as generate:
+            llm.generate_answer(
+                "Dronacharya ka beta kaun tha?",
+                "Hinglish",
+                "[chunk_db_id=12 | doc=Mahabharata | page=1]\nEvidence",
+            )
+
+        prompt = generate.call_args.args[1]
+        self.assertIn("Selected answer language: Hinglish", prompt)
+        self.assertIn("Write Hindi in Latin script", prompt)
+
     def test_gemini_only_mode_never_calls_ollama(self):
         response = Mock(
             text='{"answer":"Gemini answer","citations":[{"chunk_db_id":12}]}'
@@ -1301,6 +1404,7 @@ class NoEvidenceResponseTests(unittest.TestCase):
             "English": "I couldn't establish an answer to this question from the available sources.",
             "Hindi": "उपलब्ध स्रोतों से इस प्रश्न का उत्तर स्थापित नहीं हो सका।",
             "Marathi": "उपलब्ध स्रोतांवरून या प्रश्नाचे उत्तर निश्चित करता आले नाही.",
+            "Hinglish": "Available sources se is sawaal ka jawab establish nahi ho saka.",
         }
         try:
             with Session(engine) as session:
@@ -1406,6 +1510,20 @@ class SanskritInputTests(unittest.TestCase):
         question = "सिंधु घाटी सभ्यता की खोज की घोषणा किसने और कब की?"
 
         self.assertEqual(retrieval._detect_language(question), "hi")
+
+    def test_romanized_hinglish_is_detected_without_misclassifying_english(self):
+        self.assertEqual(
+            retrieval._detect_language("Dronacharya ka beta kaun tha?"),
+            "hinglish",
+        )
+        self.assertEqual(
+            retrieval._detect_language("Who was Dronacharya?"),
+            "en",
+        )
+        self.assertEqual(
+            retrieval._language_name("hinglish"),
+            "Hinglish",
+        )
 
     def test_iast_sanskrit_is_detected_and_answer_language_alias_is_supported(self):
         self.assertEqual(

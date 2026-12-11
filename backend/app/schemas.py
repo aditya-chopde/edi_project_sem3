@@ -38,6 +38,7 @@ class DocumentOut(BaseModel):
 class ConversationTurn(BaseModel):
     role: Literal["user", "assistant"]
     content: str = Field(min_length=1, max_length=2000)
+    source_chunk_ids: list[int] = Field(default_factory=list, max_length=8)
 
 
 class QueryRequest(BaseModel):

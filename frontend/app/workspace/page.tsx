@@ -76,7 +76,20 @@ const queryHistory = (messages: ChatMessage[]): QueryHistoryTurn[] =>
   messages
     .filter((message) => message.status === "completed" && message.content.trim())
     .slice(-6)
-    .map(({ role, content }) => ({ role, content: content.slice(0, 2000) }));
+    .map((message) => ({
+      role: message.role,
+      content: message.content.slice(0, 2000),
+      ...(message.role === "assistant"
+        ? {
+            source_chunk_ids: message.sources
+              .slice(0, 8)
+              .flatMap((source) => {
+                const match = /^chunk-(\d+)$/.exec(source.id);
+                return match ? [Number(match[1])] : [];
+              }),
+          }
+        : {}),
+    }));
 const llmModes: { value: LlmMode; label: string }[] = [
   { value: "gemini", label: "Gemini only" },
   { value: "ollama", label: "Ollama only" },
@@ -151,10 +164,10 @@ function formatDuration(ms: number) {
 
 function Logo() {
   return (
-    <div className="itihasa-logo">
-      <span className="itihasa-logo-mark"><BookOpen size={18} /></span>
-      <span>Itihasa <em>AI</em></span>
-    </div>
+    <Link href="/" className="itihasa-logo" title="Back to Itihasa AI home">
+      <span className="itihasa-logo-mark"><BookOpen size={17} /></span>
+      <span>ITIHASA <em>AI</em></span>
+    </Link>
   );
 }
 
@@ -710,43 +723,7 @@ function ChatComposer({
         />
         <div className="itihasa-composer-toolbar">
           <div className="itihasa-composer-tools">
-            <label className="itihasa-attach-button" title="Attach a document">
-              <Paperclip size={16} />
-              <span>Attach</span>
-              <input
-                accept={supportedDocumentExtensions.join(",")}
-                aria-label="Upload a document with your question"
-                onChange={(event) => {
-                  const file = event.target.files?.[0];
-                  if (file) {
-                    const extension = `.${file.name.split(".").pop()?.toLowerCase() ?? ""}`;
-                    if (!supportedDocumentExtensions.includes(extension as (typeof supportedDocumentExtensions)[number])) {
-                      onNotify("This document type is not supported by the API.", "error");
-                      onFileSelect(null);
-                      setAttachment(null);
-                    } else {
-                      setAttachment({ name: file.name, size: file.size, type: file.type });
-                      onFileSelect(file);
-                    }
-                  }
-                  event.target.value = "";
-                }}
-                type="file"
-              />
-            </label>
-            <span className="itihasa-toolbar-separator" />
             <LanguageSelect language={language} onChange={setLanguage} />
-            <label className="itihasa-mode-select">
-              <Network size={14} />
-              <select
-                aria-label="Retrieval mode"
-                onChange={(event) => setMode(event.target.value as RetrievalMode)}
-                value={mode}
-              >
-                <option value="Hybrid">Hybrid (dense + keyword)</option>
-              </select>
-              <ChevronDown size={13} />
-            </label>
           </div>
           {isGenerating ? (
             <Button className="itihasa-stop-button" onClick={onStop}>

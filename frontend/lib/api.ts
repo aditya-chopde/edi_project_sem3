@@ -36,6 +36,7 @@ export type QueryRequest = {
 export type QueryHistoryTurn = {
   role: "user" | "assistant";
   content: string;
+  source_chunk_ids?: number[];
 };
 
 export type LlmMode = "gemini" | "ollama" | "ollama_fallback";

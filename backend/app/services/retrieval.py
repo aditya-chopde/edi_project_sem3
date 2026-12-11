@@ -34,6 +34,7 @@ _NO_EVIDENCE = {
     "hi": "उपलब्ध स्रोतों से इस प्रश्न का उत्तर स्थापित नहीं हो सका।",
     "mr": "उपलब्ध स्रोतांवरून या प्रश्नाचे उत्तर निश्चित करता आले नाही.",
     "sa": "उपलब्धैः स्रोतैः अस्य प्रश्नस्य उत्तरं न निश्चितम्।",
+    "hinglish": "Available sources se is sawaal ka jawab establish nahi ho saka.",
 }
 
 _SANSKRIT_IAST_MARKERS = set("āīūṛṝḷṃḥṅñṭḍṇśṣ")
@@ -44,6 +45,15 @@ _SANSKRIT_DEVANAGARI_MARKERS = (
 _SANSKRIT_ASCII_MARKERS = {
     "kimartham", "katham", "kutra", "kasmat", "bhavati", "gacchati",
     "vadati", "vanam", "asti", "gatah", "karmani",
+}
+_HINGLISH_MARKERS = {
+    "aap", "aur", "batao", "beta", "bhai", "chahiye", "hai", "hain",
+    "ka", "kab", "kaise", "kahan", "kaun", "ke", "ki", "kyun", "kya",
+    "mein", "mujhe", "nahi", "tha", "thaa", "thi", "tum", "unka", "unki",
+    "unke", "uska", "uski", "uske", "yudh",
+}
+_HINGLISH_STRONG_MARKERS = {
+    "batao", "kaise", "kahan", "kaun", "kyun", "kya", "mujhe", "yudh",
 }
 
 _GITA_NARRATOR_MARKERS = (
@@ -88,11 +98,27 @@ def _contextual_retrieval_query(
 ) -> str | None:
     if not history or not _is_follow_up_question(question):
         return None
-    recent_turns = history[-4:]
-    conversation = "\n".join(
-        f"{turn.role}: {turn.content}" for turn in recent_turns
-    )
-    return f"Recent conversation:\n{conversation}\nFollow-up question: {question}"
+    prior_questions = [
+        turn.content for turn in history if turn.role == "user"
+    ][-3:]
+    if not prior_questions:
+        return None
+    questions = "\n".join(prior_questions)
+    return f"Recent user questions:\n{questions}\nFollow-up question: {question}"
+
+
+def _prior_source_chunk_ids(
+    history: Sequence[ConversationTurn],
+) -> list[int]:
+    return list(
+        dict.fromkeys(
+            chunk_id
+            for turn in reversed(history)
+            if turn.role == "assistant"
+            for chunk_id in turn.source_chunk_ids
+            if chunk_id > 0
+        )
+    )[:10]
 
 
 def _merge_ranked_lists(rank_lists: Sequence[Sequence[int]]) -> list[int]:
@@ -286,6 +312,16 @@ def _detect_language(question: str) -> str:
         return "sa"
     if len(set(_tokens(question)).intersection(_SANSKRIT_ASCII_MARKERS)) >= 2:
         return "sa"
+    question_tokens = set(_tokens(question))
+    hinglish_markers = question_tokens.intersection(_HINGLISH_MARKERS)
+    if (
+        len(hinglish_markers) >= 2
+        or (
+            bool(hinglish_markers.intersection(_HINGLISH_STRONG_MARKERS))
+            and len(question_tokens) >= 3
+        )
+    ):
+        return "hinglish"
     try:
         detected = detect(question)
         return detected if detected in {"en", "hi", "mr"} else "en"
@@ -318,7 +354,12 @@ def answer_query(
         question, conversation_history
     )
     effective_history = (
-        conversation_history[-4:] if contextual_query is not None else ()
+        conversation_history[-6:] if contextual_query is not None else ()
+    )
+    prior_source_chunk_ids = (
+        _prior_source_chunk_ids(effective_history)
+        if contextual_query is not None
+        else []
     )
     source_document_ids = _source_scope_document_ids(session, question)
     narrator_evidence = _gita_narrator_evidence(
@@ -568,6 +609,7 @@ def answer_query(
     narrator_evidence_ids = {
         int(chunk.id) for chunk in narrator_evidence if chunk.id is not None
     }
+    prior_source_ids = set(prior_source_chunk_ids)
     if narrator_evidence_ids:
         ranked_lists.append(
             [int(chunk.id) for chunk in narrator_evidence if chunk.id is not None]
@@ -577,12 +619,18 @@ def answer_query(
         top_k=sum(len(ranked_list) for ranked_list in ranked_lists),
     )
     fused = all_fused[: config.FUSED_TOP_K]
-    missing_evidence_ids = narrator_evidence_ids.difference(
+    priority_candidate_ids = narrator_evidence_ids | prior_source_ids
+    missing_evidence_ids = priority_candidate_ids.difference(
         chunk_id for chunk_id, _ in fused
     )
     if missing_evidence_ids:
+        fused_scores = dict(all_fused)
         evidence_hits = [
-            hit for hit in all_fused if hit[0] in missing_evidence_ids
+            (
+                chunk_id,
+                fused_scores.get(chunk_id, 1.0 / (config.RRF_K + 1)),
+            )
+            for chunk_id in missing_evidence_ids
         ]
         fused = [
             *fused[: max(0, config.FUSED_TOP_K - len(evidence_hits))],
