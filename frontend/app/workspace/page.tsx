@@ -96,10 +96,22 @@ const llmModes: { value: LlmMode; label: string }[] = [
   { value: "ollama_fallback", label: "Ollama, then Gemini fallback" },
 ];
 const suggestions = [
-  { prompt: "How do Sanskrit texts describe the purpose of learning?", script: "SANSKRIT · ENGLISH" },
-  { prompt: "Find Persian records about trade in the Deccan.", script: "PERSIAN RECORDS" },
-  { prompt: "मराठी ऐतिहासिक कागदपत्रांमधून काय समजते?", script: "मराठी" },
-  { prompt: "What can Modi-script records tell us about daily life?", script: "MODI · OLD MARATHI" },
+  {
+    prompt: "Why did Arjuna ask Krishna to place the chariot between the two armies?",
+    script: "MAHABHARATA",
+  },
+  {
+    prompt: "What does Yajnavalkya tell Maitreyi about wealth and immortality in the Brihadaranyaka Upanishad?",
+    script: "UPANISHAD",
+  },
+  {
+    prompt: "According to Dandin, what constitutes the body of poetry?",
+    script: "CLASSICAL POETRY",
+  },
+  {
+    prompt: "When was the Indus Valley Civilization rediscovered by archaeologists?",
+    script: "INDUS VALLEY",
+  },
 ];
 
 function makeId() {
@@ -1285,8 +1297,8 @@ export default function WorkspacePage() {
     [documents, llmMode, updateMessage],
   );
 
-  const sendMessage = useCallback(() => {
-    const text = query.trim();
+  const sendMessage = useCallback((submittedQuestion?: string) => {
+    const text = (submittedQuestion ?? query).trim();
     if (!text || activeGeneration.current) return;
     const now = Date.now();
     const conversationId = selectedId ?? makeId();
@@ -1671,7 +1683,7 @@ export default function WorkspacePage() {
               ref={threadRef}
             >
               {!messages.length ? (
-                <EmptyChat onSuggestion={setQuery} />
+                <EmptyChat onSuggestion={sendMessage} />
               ) : (
                 <div className="itihasa-message-list">
                   {messages.map((message) => (
