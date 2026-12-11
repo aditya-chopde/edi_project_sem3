@@ -37,6 +37,28 @@ _NO_EVIDENCE = {
     "hinglish": "Available sources se is sawaal ka jawab establish nahi ho saka.",
 }
 
+# ---------------------------------------------------------------------------
+# Tunables. Each can be overridden from app/config.py without touching this
+# file (e.g. RERANK_POOL = 20) -- the getattr() defaults below are used otherwise.
+# ---------------------------------------------------------------------------
+# Candidates sent to the cross-encoder. The old code reranked only
+# FUSED_TOP_K (10) candidates out of 316k chunks, which caps recall.
+_DEFAULT_RERANK_POOL = 15
+# Extra pool slots that are reserved (NOT forced into the final answer context).
+_REWRITE_RESERVED = 3
+_PRIOR_RESERVED = 4
+_EXACT_ID_MAX = 3
+# Weight of the first-stage (RRF) rank when blending with the cross-encoder rank.
+# The cross-encoder is weak on English -> Sanskrit/IAST pairs, so we don't let it
+# completely overrule hybrid retrieval. Set to 0.0 to use pure reranker order.
+_FIRST_STAGE_BLEND_WEIGHT = 0.5
+# If the LLM cites nothing valid, show the top reranked chunks as "retrieved
+# sources" when their reranker score is at least this high (set > 1.0 to disable).
+_FALLBACK_CITATION_MIN_SCORE = 0.2
+_FALLBACK_CITATION_COUNT = 3
+
+_AUTO_LANGUAGE_VALUES = {"", "auto", "automatic", "detect", "default"}
+
 _SANSKRIT_IAST_MARKERS = set("āīūṛṝḷṃḥṅñṭḍṇśṣ")
 _SANSKRIT_DEVANAGARI_MARKERS = (
     "किमर्थं", "किम्", "कथम्", "कथं", "कुतः", "कुत्र", "कस्मात्", "अस्ति",
@@ -56,11 +78,11 @@ _HINGLISH_STRONG_MARKERS = {
     "batao", "kaise", "kahan", "kaun", "kyun", "kya", "mujhe", "yudh",
 }
 
-_GITA_NARRATOR_MARKERS = (
+# Strong markers alone identify "who narrates to Dhritarashtra". The weak ones
+# ("who spoke ...") are far too generic and only count when the Gita is named.
+_GITA_NARRATOR_STRONG_MARKERS = (
     "narrat",
     "who tells",
-    "who spoke",
-    "who is the speaker",
     "कथावाचक",
     "कौन सुनाता",
     "कौन बताता",
@@ -70,6 +92,20 @@ _GITA_NARRATOR_MARKERS = (
     "कोण कथन",
     "निवेदक",
 )
+_GITA_NARRATOR_WEAK_MARKERS = ("who spoke", "who is the speaker")
+_GITA_NARRATOR_MARKERS = _GITA_NARRATOR_STRONG_MARKERS + _GITA_NARRATOR_WEAK_MARKERS
+
+_GITA_ALIASES = (
+    "bhagavad gita", "bhagavadgita", "bhagavad-gita", "bhagavadgītā",
+    "gītā", "gita", "भगवद्गीता", "भगवद गीता", "गीता",
+)
+_MAHABHARATA_ALIASES = (
+    "mahabharata", "mahabharatam", "mahābhārata", "महाभारत", "महाभारतम्",
+)
+_RAMAYANA_ALIASES = (
+    "ramayana", "rāmāyaṇa", "rāmāyaṇam", "रामायण", "रामायणम्",
+)
+
 _FOLLOW_UP_WORDS = {
     "he", "him", "his", "she", "her", "hers", "they", "them", "their",
     "theirs", "it", "its", "this", "that", "these", "those", "former",
@@ -83,6 +119,17 @@ _FOLLOW_UP_PHRASES = (
     "त्यांच्या", "त्यांचं", "तिचा", "तिची", "तिचे", "तिच्या", "तिला",
     "तिने", "याचा", "याची", "याचे", "याच्या", "याला", "याने", "आणि त्य",
 )
+_SHORT_FOLLOW_UP_MAX_WORDS = 12
+
+_CONTEXT_HEADER = "Recent user questions:\n"
+_CONTEXT_FOOTER = "\nFollow-up question: "
+
+# Words that look like epic character names by prefix but are not.
+_NAME_STOPLIST = {
+    "sitar", "sitarist", "karnataka", "karnatak", "karnatic",
+    "कर्णाटक", "कर्नाटक",
+}
+_LINE_ID_RE = re.compile(r"(?<![0-9A-Za-z])(\d{8}[A-Za-z])(?![0-9A-Za-z])")
 
 
 def _is_follow_up_question(question: str) -> bool:
@@ -104,7 +151,25 @@ def _contextual_retrieval_query(
     if not prior_questions:
         return None
     questions = "\n".join(prior_questions)
-    return f"Recent user questions:\n{questions}\nFollow-up question: {question}"
+    return f"{_CONTEXT_HEADER}{questions}{_CONTEXT_FOOTER}{question}"
+
+
+def _plain_query(query: str) -> str:
+    """Strip the template words so BM25/reranker don't match on 'recent', 'user',
+    'questions', 'follow-up' ... which add noise to every follow-up query."""
+    return query.replace(_CONTEXT_HEADER, "").replace(_CONTEXT_FOOTER, "\n")
+
+
+def _rerank_query_for(question: str, contextual_query: str | None) -> str:
+    # A long, self-contained question must be reranked on its own text. Prior
+    # turns are only mixed in for short elliptical follow-ups ("what about his
+    # son?"); otherwise they drag the cross-encoder towards the previous topic.
+    if (
+        contextual_query is not None
+        and len(question.split()) <= _SHORT_FOLLOW_UP_MAX_WORDS
+    ):
+        return _plain_query(contextual_query)
+    return question
 
 
 def _prior_source_chunk_ids(
@@ -131,10 +196,45 @@ def _merge_ranked_lists(rank_lists: Sequence[Sequence[int]]) -> list[int]:
     return sorted(best_ranks, key=lambda chunk_id: (best_ranks[chunk_id], chunk_id))
 
 
+def _contains_alias(text: str, aliases: Sequence[str]) -> bool:
+    """Whole-word alias match.
+
+    The old code used `alias in text`, so "gita" matched "digital", "agitation",
+    "Gitanjali" and "sangita", silently scoping unrelated questions to the Gita.
+    """
+    for alias in aliases:
+        escaped = re.escape(alias)
+        if "\u0900" <= alias[0] <= "\u097f":
+            pattern = rf"(?<![\w\u0900-\u097F]){escaped}"
+        else:
+            pattern = rf"(?<!\w){escaped}(?!\w)"
+        if re.search(pattern, text):
+            return True
+    return False
+
+
+def _name_hit(tokens: set[str], stems: Sequence[str]) -> bool:
+    """Token starts with a known name stem and is at most a short inflection longer.
+
+    Replaces unbounded startswith(): "karna" matched "karnataka", "sita" matched
+    "sitar", "bhim" matched "bhimbetka", etc.
+    """
+    for token in tokens:
+        if not token or token in _NAME_STOPLIST:
+            continue
+        slack = 3 if "\u0900" <= token[0] <= "\u097f" else 2
+        for stem in stems:
+            if token.startswith(stem) and len(token) <= len(stem) + slack:
+                return True
+    return False
+
+
 def _asks_about_dhritarashtra_narrator(question: str) -> bool:
     normalized = question.casefold()
-    asks_about_narrator = any(
-        marker in normalized for marker in _GITA_NARRATOR_MARKERS
+    strong = any(marker in normalized for marker in _GITA_NARRATOR_STRONG_MARKERS)
+    weak = any(marker in normalized for marker in _GITA_NARRATOR_WEAK_MARKERS)
+    asks_about_narrator = strong or (
+        weak and _contains_alias(normalized, _GITA_ALIASES)
     )
     asks_about_dhritarashtra = any(
         name in normalized
@@ -144,33 +244,26 @@ def _asks_about_dhritarashtra_narrator(question: str) -> bool:
 
 
 def _source_scope_document_ids(session: Session, question: str) -> set[str] | None:
-    """Limit retrieval to a clearly named work or distinctive story characters."""
+    """Limit retrieval to a clearly named work or distinctive story characters.
+
+    Scoping is a HARD filter, so every false positive or over-narrow scope makes
+    correct passages unreachable. Changes vs. the original:
+      * whole-word alias matching (no more "digital" -> Gita)
+      * bounded name matching (no more "Karnataka" -> Mahabharata)
+      * cross-epic questions get the UNION of the works they name
+      * Arjuna / Shakuni alone no longer narrow to one parvan
+      * Ramayana sub-kanda scopes include the neighbouring kandas
+    """
     normalized = question.casefold()
     tokens = set(_tokens(question))
 
-    def has_token_prefix(*prefixes: str) -> bool:
-        return any(token.startswith(prefixes) for token in tokens)
-
-    ramayana_aliases = (
-        "ramayana", "rāmāyaṇa", "rāmāyaṇam", "रामायण", "रामायणम्",
-    )
-    gita_aliases = (
-        "bhagavad gita", "bhagavadgita", "bhagavad-gita", "bhagavadgītā",
-        "gītā", "gita", "भगवद्गीता", "भगवद गीता", "गीता",
-    )
-    mahabharata_aliases = (
-        "mahabharata", "mahābhārata", "महाभारत", "महाभारतम्",
-    )
-
     has_rama = bool(tokens.intersection({"rama", "ram", "rāma", "राम"}))
-    has_ayodhya = any(
-        token.startswith(("ayodhya", "ayodhyā", "अयोध्या")) for token in tokens
-    )
-    has_hanuman = has_token_prefix("hanuman", "हनुमान")
-    has_sugriva = has_token_prefix("sugriv", "sugreev", "सुग्रीव")
-    has_sita = has_token_prefix("sita", "सीता")
-    has_surasa = has_token_prefix("surasa", "सुरसा")
-    has_lakshmana = has_token_prefix("lakshman", "lakṣmaṇ", "लक्ष्मण")
+    has_ayodhya = _name_hit(tokens, ("ayodhya", "अयोध्या"))
+    has_hanuman = _name_hit(tokens, ("hanuman", "हनुमान"))
+    has_sugriva = _name_hit(tokens, ("sugriv", "sugreev", "सुग्रीव"))
+    has_sita = _name_hit(tokens, ("sita", "सीता"))
+    has_surasa = _name_hit(tokens, ("surasa", "सुरसा"))
+    has_lakshmana = _name_hit(tokens, ("lakshman", "laksman", "लक्ष्मण"))
     has_ramayana_character = any(
         (has_hanuman, has_sugriva, has_sita, has_surasa, has_lakshmana)
     )
@@ -182,115 +275,150 @@ def _source_scope_document_ids(session: Session, question: str) -> set[str] | No
             }
         )
     )
-    has_shakuni = has_token_prefix("shakuni", "sakuni", "शकुनि")
-    has_yudhishthira = has_token_prefix(
-        "yudhishthir", "yudhisthir", "युधिष्ठिर"
+
+    has_shakuni = _name_hit(tokens, ("shakuni", "sakuni", "शकुनि"))
+    has_yudhishthira = _name_hit(
+        tokens, ("yudhishthir", "yudhisthir", "yudhistir", "युधिष्ठिर")
     )
-    has_arjuna = has_token_prefix("arjun", "अर्जुन")
-    has_gandiva = has_token_prefix("gandiv", "गाण्डीव", "गाण्डिव")
+    has_arjuna = _name_hit(tokens, ("arjun", "अर्जुन"))
+    has_gandiva = _name_hit(tokens, ("gandiv", "गाण्डीव", "गाण्डिव"))
+    has_dice_topic = _name_hit(tokens, ("dice", "dyuta", "द्यूत")) or (
+        "gambling" in tokens
+    )
+    has_gita_context = bool(
+        tokens.intersection(
+            {
+                "krishna", "krsna", "कृष्ण", "charioteer", "battlefield",
+                "kurukshetra", "kuruksetra", "कुरुक्षेत्र", "chariot",
+            }
+        )
+    )
     has_mahabharata_character = any(
         (
             has_shakuni,
             has_yudhishthira,
             has_arjuna,
             has_gandiva,
-            has_token_prefix(
-                "duryodhan", "draupad", "bhishm", "bhim", "karna",
-                "pandav", "kaurav", "धृतराष्ट्र", "दुर्योधन", "द्रौपदी",
+            _name_hit(
+                tokens,
+                (
+                    "duryodhan", "draupad", "bhishma", "bhisma", "bhima",
+                    "bhimasena", "karna", "pandava", "pandav", "kaurava",
+                    "kaurav", "dhritarashtra", "dhrtarastra", "धृतराष्ट्र",
+                    "दुर्योधन", "द्रौपदी", "भीष्म", "भीम", "कर्ण", "पाण्डव",
+                    "कौरव",
+                ),
             ),
         )
     )
-    has_dandin = has_token_prefix("dandin", "daṇḍin", "दण्डिन", "दण्डिन्")
+    has_dandin = _name_hit(tokens, ("dandin", "daṇḍin", "दण्डिन"))
     has_kavyadarsa = (
         "kavyadarsa" in normalized
         or "kāvyādarśa" in normalized
-        or has_token_prefix("kavyadars", "kāvyādarś", "काव्यादर्श")
+        or _name_hit(tokens, ("kavyadars", "kāvyādarś", "काव्यादर्श"))
     )
-    if _asks_about_dhritarashtra_narrator(question) or any(
-        alias in normalized for alias in gita_aliases
-    ):
-        work = "gita"
-    elif has_dandin or has_kavyadarsa:
-        work = "kavyadarsa"
-    elif any(alias in normalized for alias in mahabharata_aliases):
-        work = "mahabharata"
-    elif (
-        any(alias in normalized for alias in ramayana_aliases)
+
+    gita_named = _asks_about_dhritarashtra_narrator(question) or _contains_alias(
+        normalized, _GITA_ALIASES
+    )
+    mbh_named = _contains_alias(normalized, _MAHABHARATA_ALIASES)
+    ramayana_wanted = (
+        _contains_alias(normalized, _RAMAYANA_ALIASES)
         or has_ramayana_character
         or (has_rama and (has_ayodhya or has_ayodhya_topic))
-    ):
-        work = "ramayana"
-    elif has_mahabharata_character:
-        work = "mahabharata"
-    else:
+    )
+
+    # Within the Mahabharata family the original priority is kept (Gita first).
+    mbh_work: str | None = None
+    if gita_named:
+        mbh_work = "gita"
+    elif mbh_named or has_mahabharata_character:
+        mbh_work = "mahabharata"
+    kavyadarsa_wanted = has_dandin or has_kavyadarsa
+    # "Compare Rama and Arjuna": a bare Rama plus a Mahabharata figure spans both
+    # epics, so keep both in scope instead of silently dropping the Ramayana.
+    if has_rama and mbh_work is not None:
+        ramayana_wanted = True
+
+    if mbh_work is None and not ramayana_wanted and not kavyadarsa_wanted:
         return None
 
     documents = session.exec(select(Document)).all()
-    if work == "ramayana":
+
+    def ids_for(prefixes: tuple[str, ...]) -> set[str]:
+        return {
+            document.id
+            for document in documents
+            if document.filename.casefold().startswith(prefixes)
+        }
+
+    document_ids: set[str] = set()
+    works: list[str] = []
+
+    if ramayana_wanted:
+        works.append("ramayana")
         ayodhyakanda_query = (
             has_rama and (has_ayodhya or has_ayodhya_topic)
-        ) or any(
-            token.startswith(("ayodhyakanda", "ayodhyākāṇḍa", "अयोध्याकाण्ड"))
-            for token in tokens
+        ) or _name_hit(
+            tokens, ("ayodhyakanda", "ayodhyākāṇḍa", "अयोध्याकाण्ड")
         )
-        kishkindhakanda_query = has_sugriva or has_token_prefix(
-            "kishkindha", "kiṣkindhā", "किष्किन्धा"
+        kishkindhakanda_query = has_sugriva or _name_hit(
+            tokens, ("kishkindha", "kiskindha", "किष्किन्धा")
         )
         sundarakanda_query = (
             has_surasa
-            or has_token_prefix("sundarakanda", "सुन्दरकाण्ड")
+            or _name_hit(tokens, ("sundarakanda", "सुन्दरकाण्ड"))
             or (
                 (has_hanuman or has_sita)
-                and has_token_prefix("lanka", "laṅkā", "लंका")
+                and _name_hit(tokens, ("lanka", "लंका", "लङ्का"))
             )
         )
         if ayodhyakanda_query:
-            filename_prefixes = ("ram_02", "ram2-3")
+            prefixes = ("ram_02", "ram2-3")
         elif kishkindhakanda_query:
-            filename_prefixes = ("ram_04",)
+            # Sugriva is central from Kishkindha through Yuddha kanda.
+            prefixes = ("ram_04", "ram_05", "ram_06")
         elif sundarakanda_query:
-            filename_prefixes = ("ram_05",)
+            prefixes = ("ram_05", "ram_06")
         else:
-            filename_prefixes = ("ram_", "ram2-")
-        matching_documents = [
-            document
-            for document in documents
-            if document.filename.casefold().startswith(filename_prefixes)
-        ]
-    elif work == "gita":
-        matching_documents = [
-            document
+            prefixes = ("ram_", "ram2-")
+        document_ids |= ids_for(prefixes)
+
+    if mbh_work == "gita":
+        works.append("gita")
+        document_ids |= {
+            document.id
             for document in documents
             if document.filename.casefold() == "mbh06.txt"
             or document.filename.casefold().startswith(
                 "g05_bhagavad_gita_krishna_arjuna"
             )
-        ]
-    elif work == "mahabharata":
-        dice_specific = has_shakuni or (has_yudhishthira and has_token_prefix("dice", "द्यूत"))
-        arjuna_specific = has_gandiva or has_arjuna
+        }
+        if mbh_named:
+            document_ids |= ids_for(("mbh", "g01_", "g02_", "g03_", "g04_", "g05_"))
+    elif mbh_work == "mahabharata":
+        works.append("mahabharata")
+        # Only narrow when the question really pins a single episode.
+        dice_specific = has_dice_topic and (has_shakuni or has_yudhishthira)
+        gita_specific = has_arjuna and has_gita_context
         if dice_specific:
-            filename_prefixes = ("mbh02", "g04_mahabharata_causes")
-        elif arjuna_specific:
-            filename_prefixes = ("mbh06", "g05_bhagavad_gita")
+            prefixes = ("mbh02", "g04_mahabharata_causes")
+        elif gita_specific:
+            prefixes = ("mbh06", "g05_bhagavad_gita")
         else:
-            filename_prefixes = ("mbh", "g01_", "g02_", "g03_", "g04_", "g05_")
-        matching_documents = [
-            document
-            for document in documents
-            if document.filename.casefold().startswith(filename_prefixes)
-        ]
-    else:
-        matching_documents = [
-            document
-            for document in documents
-            if document.filename.casefold().startswith("dkavy")
-        ]
+            prefixes = ("mbh", "g01_", "g02_", "g03_", "g04_", "g05_")
+        document_ids |= ids_for(prefixes)
 
-    document_ids = {document.id for document in matching_documents}
+    if kavyadarsa_wanted:
+        works.append("kavyadarsa")
+        document_ids |= ids_for(("dkavy",))
+
     if not document_ids:
-        logger.warning("No indexed documents matched detected source work=%s", work)
+        logger.warning("No indexed documents matched detected source works=%s", works)
         return None
+    logger.info(
+        "Source scope: works=%s documents=%d", works, len(document_ids)
+    )
     return document_ids
 
 
@@ -360,13 +488,57 @@ def _gita_narrator_evidence(
     return [dhritarashtra_speaks, sanjaya_speaks]
 
 
+def _line_id_evidence(
+    session: Session, question: str, allowed_ids: set[int] | None
+) -> list[Chunk]:
+    """Direct lookup for verse identifiers such as 06024047a.
+
+    Dense search cannot match opaque IDs and BM25 only sometimes does (the
+    recorded eval has Recall@5 of 0.38 dense / 0.47 sparse for these), but the
+    chunk table has an indexed line_id/book_number, so exact lookup is free.
+    """
+    found = list(
+        dict.fromkeys(match.group(1) for match in _LINE_ID_RE.finditer(question))
+    )[:_EXACT_ID_MAX]
+    evidence: list[Chunk] = []
+    seen: set[int] = set()
+    for line_id in found:
+        candidates = session.exec(
+            select(Chunk).where(Chunk.line_id == line_id).limit(2)
+        ).all()
+        if not candidates:
+            candidates = session.exec(
+                select(Chunk)
+                .where(
+                    Chunk.book_number == line_id[:2],
+                    Chunk.text.contains(line_id),
+                )
+                .limit(2)
+            ).all()
+        for chunk in candidates:
+            if chunk.id is None or int(chunk.id) in seen:
+                continue
+            if allowed_ids is not None and int(chunk.id) not in allowed_ids:
+                continue
+            seen.add(int(chunk.id))
+            evidence.append(chunk)
+    return evidence[:_EXACT_ID_MAX]
+
+
 def _has_sanskrit_source_text(
     session: Session, source_document_ids: set[str] | None
 ) -> bool:
-    statement = select(Chunk.line_id, Chunk.text).where(Chunk.text != "")
+    base = select(Chunk.line_id, Chunk.text).where(Chunk.text != "")
     if source_document_ids is not None:
-        statement = statement.where(Chunk.document_id.in_(source_document_ids))
-    for line_id, text in session.exec(statement.limit(32)).all():
+        base = base.where(Chunk.document_id.in_(source_document_ids))
+    # The original sampled `.limit(32)` with no ordering, i.e. the first 32 rows of
+    # the table. When those happened to be English/other-language chunks the
+    # unscoped check returned False and the Sanskrit rewrite was never tried.
+    # Prefer rows that carry structured verse ids (indexed column), then fall back.
+    rows = session.exec(base.where(Chunk.line_id.is_not(None)).limit(8)).all()
+    if not rows:
+        rows = session.exec(base.limit(32)).all()
+    for line_id, text in rows:
         has_structured_id = (
             isinstance(line_id, str)
             and len(line_id) == 9
@@ -413,6 +585,10 @@ def _language_code(language: str) -> str:
     return normalized.split("-", maxsplit=1)[0]
 
 
+def _has_devanagari(text: str) -> bool:
+    return any("\u0900" <= character <= "\u097f" for character in text)
+
+
 def _detect_language(question: str) -> str:
     if any(character in _SANSKRIT_IAST_MARKERS for character in question.casefold()):
         return "sa"
@@ -433,9 +609,15 @@ def _detect_language(question: str) -> str:
         return "hinglish"
     try:
         detected = detect(question)
-        return detected if detected in {"en", "hi", "mr"} else "en"
     except LangDetectException:
-        return "en"
+        detected = None
+    if detected in {"en", "hi", "mr"}:
+        return detected
+    # langdetect often labels Devanagari text as ne/bn/etc. Falling back to
+    # English there made Hindi questions skip every non-English code path.
+    if _has_devanagari(question):
+        return "hi"
+    return "en"
 
 
 def answer_query(
@@ -452,9 +634,11 @@ def answer_query(
 ) -> QueryResponse:
     query_started_at = perf_counter()
     detected_language = _detect_language(question)
+    requested = (requested_language or "").strip()
+    # The UI's "Auto" option used to become the literal language code "auto".
     language_code = (
-        _language_code(requested_language)
-        if requested_language
+        _language_code(requested)
+        if requested and requested.casefold() not in _AUTO_LANGUAGE_VALUES
         else detected_language
     )
     language = _language_name(language_code)
@@ -612,7 +796,9 @@ def answer_query(
     )
     allowed_ids: set[int] | None = None
     if has_filters:
-        statement = select(Chunk)
+        # Select ids only. The old `select(Chunk)` loaded the full text of every
+        # matching row (up to hundreds of thousands) just to read `.id`.
+        statement = select(Chunk.id)
         if book_number is not None:
             statement = statement.where(Chunk.book_number == book_number)
         if parvan is not None:
@@ -622,9 +808,9 @@ def answer_query(
         if section_header is not None:
             statement = statement.where(Chunk.section_header == section_header)
         allowed_ids = {
-            int(chunk.id)
-            for chunk in session.exec(statement).all()
-            if chunk.id is not None
+            int(chunk_id)
+            for chunk_id in session.exec(statement).all()
+            if chunk_id is not None
         }
     if source_document_ids is not None:
         source_chunk_ids = {
@@ -639,13 +825,38 @@ def answer_query(
             if allowed_ids is None
             else allowed_ids.intersection(source_chunk_ids)
         )
+    logger.info(
+        "Retrieval scope (filters=%s, scoped_documents=%s, allowed_chunks=%s)",
+        has_filters,
+        None if source_document_ids is None else len(source_document_ids),
+        None if allowed_ids is None else len(allowed_ids),
+    )
+    if allowed_ids is not None and not allowed_ids:
+        # An empty allow-list must never reach the index layer, where an empty
+        # set can be treated as "no filter" or "match nothing" inconsistently.
+        logger.warning("Metadata filters/source scope matched zero chunks")
+        return QueryResponse(
+            answer=_NO_EVIDENCE.get(language_code, _NO_EVIDENCE["en"]),
+            answer_language=language,
+            citations=[],
+            used_chunk_ids=[],
+            retrieval=RetrievalDiagnostics(
+                dense_hits=[], sparse_hits=[], fused=[], reranked=[], chunk_ids=[]
+            ),
+        )
+
+    exact_chunks = _line_id_evidence(session, question, allowed_ids)
+    exact_ids = [int(chunk.id) for chunk in exact_chunks if chunk.id is not None]
+
     retrieval_started_at = perf_counter()
     dense_lists = search_dense_many(
         retrieval_queries, config.DENSE_TOP_K, allowed_ids
     )
+    # BM25 sees the follow-up context without the template words.
+    sparse_queries = [_plain_query(query) for query in retrieval_queries]
     sparse_lists = [
         search_sparse(query, config.SPARSE_TOP_K, allowed_ids)
-        for query in retrieval_queries
+        for query in sparse_queries
     ]
     retrieval_elapsed = perf_counter() - retrieval_started_at
     dense_ids = list(
@@ -713,6 +924,10 @@ def answer_query(
                     chunk_id for hits in sparse_lists for chunk_id in hits
                 )
             )
+
+    # ------------------------------------------------------------------
+    # Fusion -> candidate pool
+    # ------------------------------------------------------------------
     fusion_started_at = perf_counter()
     direct_dense_lists = dense_lists[:direct_query_count]
     direct_sparse_lists = sparse_lists[:direct_query_count]
@@ -735,47 +950,51 @@ def answer_query(
                 _merge_ranked_lists(rewritten_sparse_lists),
             ]
         )
-    narrator_evidence_ids = {
-        int(chunk.id) for chunk in narrator_evidence if chunk.id is not None
-    }
-    prior_source_ids = set(prior_source_chunk_ids)
-    if narrator_evidence_ids:
-        ranked_lists.append(
-            [int(chunk.id) for chunk in narrator_evidence if chunk.id is not None]
-        )
     all_fused = reciprocal_rank_fusion(
         ranked_lists,
         top_k=sum(len(ranked_list) for ranked_list in ranked_lists),
     )
-    fused = all_fused[: config.FUSED_TOP_K]
-    rewrite_candidate_limit = max(1, config.FUSED_TOP_K // 2)
-    rewrite_priority_ids = set(
-        rewritten_candidate_ids[:rewrite_candidate_limit]
+    fused_scores = dict(all_fused)
+    first_stage_rank = {
+        chunk_id: rank for rank, (chunk_id, _) in enumerate(all_fused, start=1)
+    }
+    pool_size = max(
+        int(getattr(config, "RERANK_POOL", 0)) or 0,
+        config.FUSED_TOP_K,
+        config.RERANKED_TOP_K,
+        _DEFAULT_RERANK_POOL,
     )
-    priority_candidate_ids = (
-        narrator_evidence_ids | prior_source_ids | rewrite_priority_ids
+    pool_ids = [chunk_id for chunk_id, _ in all_fused[:pool_size]]
+    pool_set = set(pool_ids)
+
+    def _reserve(chunk_ids: Sequence[int]) -> None:
+        for chunk_id in chunk_ids:
+            if chunk_id not in pool_set:
+                pool_ids.append(chunk_id)
+                pool_set.add(chunk_id)
+
+    # BUGFIX: the original replaced the *tail of the fused list* with prior-turn
+    # and rewrite candidates (`fused[: FUSED_TOP_K - n] + evidence`). With 10
+    # prior citations, or 5 rewrite hits, that wiped out every fresh hit, and the
+    # post-rerank step then forced 5 rewrite hits into a 5-slot context. These
+    # candidates now only get *extra pool slots*; the reranker still decides.
+    _reserve(exact_ids)
+    _reserve(rewritten_candidate_ids[:_REWRITE_RESERVED])
+    _reserve(
+        [
+            chunk_id
+            for chunk_id in prior_source_chunk_ids
+            if allowed_ids is None or chunk_id in allowed_ids
+        ][:_PRIOR_RESERVED]
     )
-    missing_evidence_ids = priority_candidate_ids.difference(
-        chunk_id for chunk_id, _ in fused
-    )
-    if missing_evidence_ids:
-        fused_scores = dict(all_fused)
-        evidence_hits = [
-            (
-                chunk_id,
-                fused_scores.get(chunk_id, 1.0 / (config.RRF_K + 1)),
-            )
-            for chunk_id in missing_evidence_ids
-        ]
-        fused = [
-            *fused[: max(0, config.FUSED_TOP_K - len(evidence_hits))],
-            *evidence_hits,
-        ]
-        fused.sort(key=lambda hit: (-hit[1], hit[0]))
-    fused_ids = [chunk_id for chunk_id, _ in fused]
+    default_fused_score = 1.0 / (config.RRF_K + 1)
+    fused = [
+        (chunk_id, fused_scores.get(chunk_id, default_fused_score))
+        for chunk_id in pool_ids
+    ]
     chunks = (
-        list(session.exec(select(Chunk).where(Chunk.id.in_(fused_ids))).all())
-        if fused_ids
+        list(session.exec(select(Chunk).where(Chunk.id.in_(pool_ids))).all())
+        if pool_ids
         else []
     )
     chunks_by_id = {
@@ -783,43 +1002,60 @@ def answer_query(
     }
     fused_chunks = [
         chunks_by_id[chunk_id]
-        for chunk_id in fused_ids
+        for chunk_id in pool_ids
         if chunk_id in chunks_by_id
     ]
     fusion_elapsed = perf_counter() - fusion_started_at
+
+    # ------------------------------------------------------------------
+    # Rerank + blend with first-stage rank
+    # ------------------------------------------------------------------
     rerank_started_at = perf_counter()
-    rerank_query = contextual_query or question
-    reranked = rerank(
-        rerank_query,
-        fused_chunks,
-        top_k=(
-            len(fused_chunks)
-            if narrator_evidence_ids or rewrite_priority_ids
-            else config.RERANKED_TOP_K
-        ),
+    rerank_query = _rerank_query_for(question, contextual_query)
+    reranked_all: list[tuple[int, float]] = []
+    if fused_chunks:
+        try:
+            reranked_all = list(
+                rerank(rerank_query, fused_chunks, top_k=len(fused_chunks))
+            )
+        except Exception as error:
+            # A reranker failure (OOM, model download, ...) should degrade to the
+            # hybrid order, not turn a retrievable question into a 500.
+            logger.warning(
+                "Reranker failed (%s); using fused order", type(error).__name__
+            )
+            reranked_all = [
+                (int(chunk.id), fused_scores.get(int(chunk.id), default_fused_score))
+                for chunk in fused_chunks
+                if chunk.id is not None
+            ]
+    rerank_scores = {chunk_id: score for chunk_id, score in reranked_all}
+    rerank_rank = {
+        chunk_id: rank for rank, (chunk_id, _) in enumerate(reranked_all, start=1)
+    }
+    unranked = len(all_fused) + len(reranked_all) + 1
+
+    def _blended(chunk_id: int) -> float:
+        score = 1.0 / (config.RRF_K + rerank_rank.get(chunk_id, unranked))
+        score += _FIRST_STAGE_BLEND_WEIGHT / (
+            config.RRF_K + first_stage_rank.get(chunk_id, unranked)
+        )
+        return score
+
+    exact_in_pool = [chunk_id for chunk_id in exact_ids if chunk_id in rerank_scores]
+    exact_set = set(exact_in_pool)
+    others = sorted(
+        (chunk_id for chunk_id in rerank_scores if chunk_id not in exact_set),
+        key=lambda chunk_id: (-_blended(chunk_id), chunk_id),
     )
-    if narrator_evidence_ids or rewrite_priority_ids:
-        evidence_scores = {
-            chunk_id: score
-            for chunk_id, score in reranked
-            if chunk_id in (narrator_evidence_ids | rewrite_priority_ids)
-        }
-        other_reranked = [
-            hit
-            for hit in reranked
-            if hit[0] not in (narrator_evidence_ids | rewrite_priority_ids)
-        ]
-        reranked = [
-            *other_reranked[
-                : max(0, config.RERANKED_TOP_K - len(evidence_scores))
-            ],
-            *evidence_scores.items(),
-        ]
-        reranked.sort(key=lambda hit: (-hit[1], hit[0]))
+    final_limit = max(config.RERANKED_TOP_K, len(exact_in_pool))
+    final_ids = [*exact_in_pool, *others][:final_limit]
+    reranked = [(chunk_id, rerank_scores[chunk_id]) for chunk_id in final_ids]
     rerank_elapsed = perf_counter() - rerank_started_at
-    context_ids = [chunk_id for chunk_id, _ in reranked]
+
+    context_ids = list(final_ids)
     context_chunks = [chunks_by_id[chunk_id] for chunk_id in context_ids]
-    if source_document_ids is not None and not has_filters:
+    if (source_document_ids is not None or exact_ids) and not has_filters:
         context_chunks = _expand_with_adjacent_chunks(session, context_chunks)
         context_ids = [
             int(chunk.id) for chunk in context_chunks if chunk.id is not None
@@ -898,14 +1134,29 @@ def answer_query(
         conversation_history=effective_history,
     )
     generation_elapsed = perf_counter() - generation_started_at
-    allowed_ids = set(context_ids)
+    context_id_set = set(context_ids)
     used_ids = list(
         dict.fromkeys(
             chunk_id
             for chunk_id in generated.cited_chunk_ids
-            if chunk_id in allowed_ids
+            if chunk_id in context_id_set
         )
     )
+    if not used_ids:
+        # Retrieval succeeded but the LLM cited nothing usable (the recorded
+        # query suite shows 13/26 NO_CITATIONS). Surface the strongest retrieved
+        # passages as sources instead of an answer with an empty evidence panel.
+        used_ids = [
+            chunk_id
+            for chunk_id in final_ids
+            if rerank_scores.get(chunk_id, 0.0) >= _FALLBACK_CITATION_MIN_SCORE
+        ][:_FALLBACK_CITATION_COUNT]
+        if used_ids:
+            logger.warning(
+                "LLM returned no valid citations; falling back to top reranked "
+                "chunks %s",
+                used_ids,
+            )
 
     citations = []
     for chunk_id in used_ids:
