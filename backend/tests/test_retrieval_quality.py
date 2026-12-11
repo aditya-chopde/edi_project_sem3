@@ -822,30 +822,33 @@ class CrossLanguageRetrievalTests(unittest.TestCase):
         finally:
             engine.dispose()
 
-    def test_poor_cross_language_retrieval_rewrites_for_structured_sanskrit(self):
+    def test_poor_cross_language_retrieval_rewrites_for_iast_without_line_ids(self):
         engine = _memory_engine()
-        question = "Which bow slipped from Arjuna's hand?"
+        question = (
+            "In the Ramayana Ayodhyakanda, why does Rama agree to go to the forest?"
+        )
         try:
             with Session(engine) as session:
                 session.add(
                     Document(
-                        id="gita",
-                        title="Bhagavad Gita source",
-                        filename="MBh06.txt",
-                        file_type=".txt",
+                        id="ramayana-ayodhya",
+                        title="Ramayana Ayodhyakanda",
+                        filename="ram_02_u.htm",
+                        file_type=".htm",
                         language="unknown",
                     )
                 )
                 chunk = Chunk(
                     id=1,
-                    document_id="gita",
+                    document_id="ramayana-ayodhya",
                     chunk_index=0,
-                    text="06023030a गाण्डीवं स्रंसते हस्तात्",
+                    text=(
+                        "so 'haṃ na śakṣyāmi pitur niyogam ativartitum; "
+                        "pitur hi vacanād vīra kaikeyyāhaṃ pracoditaḥ"
+                    ),
                     page_start=1,
                     page_end=1,
                     language="unknown",
-                    line_id="06023030a",
-                    line_ids=["06023030a"],
                 )
                 session.add(chunk)
                 session.commit()
@@ -854,16 +857,15 @@ class CrossLanguageRetrievalTests(unittest.TestCase):
                     patch.object(
                         retrieval,
                         "_detect_language",
-                        side_effect=lambda question: (
-                            "hinglish"
-                            if question == "Dronacharya ka beta kaun tha?"
-                            else "en"
-                        ),
+                        return_value="en",
                     ),
                     patch.object(
                         retrieval,
                         "rewrite_query_for_sanskrit",
-                        return_value=["gāṇḍīvam hasta", "गाण्डीवं हस्तात्"],
+                        return_value=[
+                            "Rāma Ayodhyākāṇḍa Kaikeyī Daśaratha vanam",
+                            "pitur vacanam pitur niyogam Kaikeyyāhaṃ pracoditaḥ dharma satya",
+                        ],
                     ) as rewrite,
                     patch.object(
                         retrieval,
@@ -890,7 +892,8 @@ class CrossLanguageRetrievalTests(unittest.TestCase):
                         retrieval,
                         "generate_answer",
                         return_value=GeneratedAnswer(
-                            "Arjuna's bow was Gandiva.", [chunk.id]
+                            "Rama honored Dasharatha's command and Kaikeyi's request.",
+                            [chunk.id],
                         ),
                     ),
                 ):
@@ -902,7 +905,10 @@ class CrossLanguageRetrievalTests(unittest.TestCase):
                 self.assertEqual(dense.call_count, 2)
                 self.assertEqual(
                     dense.call_args_list[1].args[0],
-                    ["gāṇḍīvam hasta", "गाण्डीवं हस्तात्"],
+                    [
+                        "Rāma Ayodhyākāṇḍa Kaikeyī Daśaratha vanam",
+                        "pitur vacanam pitur niyogam Kaikeyyāhaṃ pracoditaḥ dharma satya",
+                    ],
                 )
                 self.assertEqual(sparse.call_count, 3)
                 self.assertEqual(rerank_mock.call_args.args[0], question)
@@ -1492,6 +1498,318 @@ class SourceScopeTests(unittest.TestCase):
                         session, "What are the Vedic fire rituals?"
                     )
                 )
+        finally:
+            engine.dispose()
+
+    def test_story_entities_scope_queries_to_the_relevant_source_sections(self):
+        engine = _memory_engine()
+        documents = [
+            ("mbh02", "MBh02.txt"),
+            ("mbh06", "MBh06.txt"),
+            ("g04", "g04_mahabharata_causes_and_kurukshetra_war_en.txt"),
+            ("g05", "g05_bhagavad_gita_krishna_arjuna_hi.txt"),
+            ("ram02", "ram_02_u.htm"),
+            ("ram04", "ram_04_u.htm"),
+            ("ram05", "ram_05_u.htm"),
+            ("kavy", "dkavy12u.htm"),
+            ("unrelated", "unrelated.txt"),
+        ]
+        questions = {
+            "What does Shakuni say about Yudhishthira's interest and skill at dice?": {
+                "mbh02",
+                "g04",
+            },
+            "What happens to Arjuna's Gandiva bow before battle?": {
+                "mbh06",
+                "g05",
+            },
+            "Why does Rama refuse the command to go to the forest?": {"ram02"},
+            "Why does Sugriva fear Rama and Lakshmana?": {"ram04"},
+            "How does Hanuman get past Surasa on the way to Lanka?": {"ram05"},
+            "Where does Hanuman search after looking through Lanka for Sita?": {
+                "ram05",
+            },
+            "According to Dandin's Kavyadarsa, what is the body of poetry?": {
+                "kavy",
+            },
+        }
+        try:
+            with Session(engine) as session:
+                session.add_all(
+                    [
+                        Document(
+                            id=document_id,
+                            title=filename,
+                            filename=filename,
+                            file_type=".txt",
+                            language="unknown",
+                        )
+                        for document_id, filename in documents
+                    ]
+                )
+                session.commit()
+
+                for question, expected_ids in questions.items():
+                    with self.subTest(question=question):
+                        self.assertEqual(
+                            retrieval._source_scope_document_ids(
+                                session, question
+                            ),
+                            expected_ids,
+                        )
+        finally:
+            engine.dispose()
+
+    def test_scoped_answers_include_adjacent_chunks_for_split_evidence(self):
+        engine = _memory_engine()
+        question = (
+            "How does Hanuman get past Surasa in the Ramayana Sundarakanda?"
+        )
+        try:
+            with Session(engine) as session:
+                session.add(
+                    Document(
+                        id="sundarakanda",
+                        title="Ramayana Sundarakanda",
+                        filename="ram_05_u.htm",
+                        file_type=".htm",
+                        language="unknown",
+                    )
+                )
+                first = Chunk(
+                    document_id="sundarakanda",
+                    chunk_index=0,
+                    text="Hanumān grows in size to meet Surasa's challenge.",
+                    page_start=1,
+                    page_end=1,
+                    language="unknown",
+                )
+                resolution = Chunk(
+                    document_id="sundarakanda",
+                    chunk_index=1,
+                    text="He then shrinks to thumb-size, passes through her mouth, and exits.",
+                    page_start=1,
+                    page_end=1,
+                    language="unknown",
+                )
+                session.add_all([first, resolution])
+                session.commit()
+                session.refresh(first)
+                session.refresh(resolution)
+                assert first.id is not None
+                assert resolution.id is not None
+
+                with (
+                    patch.object(
+                        retrieval, "_detect_language", return_value="en"
+                    ),
+                    patch.object(
+                        retrieval, "rewrite_query_for_sanskrit", return_value=None
+                    ),
+                    patch.object(
+                        retrieval,
+                        "search_dense_many",
+                        return_value=[[first.id]],
+                    ),
+                    patch.object(
+                        retrieval, "search_sparse", return_value=[first.id]
+                    ),
+                    patch.object(
+                        retrieval,
+                        "rerank",
+                        return_value=[(first.id, 0.9)],
+                    ),
+                    patch.object(
+                        retrieval,
+                        "generate_answer",
+                        return_value=GeneratedAnswer(
+                            "Hanuman shrinks and passes through Surasa's mouth.",
+                            [resolution.id],
+                        ),
+                    ) as generate,
+                ):
+                    response = retrieval.answer_query(session, question, "English")
+
+                self.assertIn(resolution.text, generate.call_args.args[2])
+                self.assertIn(resolution.id, response.retrieval.chunk_ids)
+                self.assertEqual(response.used_chunk_ids, [resolution.id])
+        finally:
+            engine.dispose()
+
+    def test_scoped_sanskrit_source_rewrites_even_with_generic_shared_hits(self):
+        engine = _memory_engine()
+        question = (
+            "What does Shakuni say about Yudhishthira's interest and skill at dice?"
+        )
+        try:
+            with Session(engine) as session:
+                session.add(
+                    Document(
+                        id="sabhaparvan",
+                        title="Mahabharata Sabha Parvan",
+                        filename="MBh02.txt",
+                        file_type=".txt",
+                        language="unknown",
+                    )
+                )
+                chunks = [
+                    Chunk(
+                        id=chunk_id,
+                        document_id="sabhaparvan",
+                        chunk_index=chunk_id,
+                        text=text,
+                        page_start=1,
+                        page_end=1,
+                        language="unknown",
+                    )
+                    for chunk_id, text in (
+                        (1, "śakuniḥ uvāca"),
+                        (2, "dyūtapriyaśca kaunteyo"),
+                        (3, "na ca jānāti devitum"),
+                        (4, "02044018a द्यूतप्रियश्च कौन्तेयो न च जानाति देवितुम्"),
+                    )
+                ]
+                session.add_all(chunks)
+                session.commit()
+
+                def dense_search(queries, top_k, allowed_ids=None):
+                    if queries == [question]:
+                        return [[1, 2, 3]]
+                    return [[4] for _ in queries]
+
+                def sparse_search(query, top_k, allowed_ids=None):
+                    if query == question:
+                        return [1, 2, 3]
+                    return [4]
+
+                with (
+                    patch.object(
+                        retrieval, "_detect_language", return_value="en"
+                    ),
+                    patch.object(
+                        retrieval,
+                        "rewrite_query_for_sanskrit",
+                        return_value=[
+                            "शकुनिरुवाच द्यूतप्रियश्च कौन्तेयो न च जानाति देवितुम्"
+                        ],
+                    ) as rewrite,
+                    patch.object(
+                        retrieval,
+                        "search_dense_many",
+                        side_effect=dense_search,
+                    ) as dense,
+                    patch.object(
+                        retrieval, "search_sparse", side_effect=sparse_search
+                    ),
+                    patch.object(
+                        retrieval,
+                        "rerank",
+                        side_effect=lambda query, candidates, top_k: [
+                            (4, 0.9)
+                        ],
+                    ),
+                    patch.object(
+                        retrieval,
+                        "generate_answer",
+                        return_value=GeneratedAnswer(
+                            "Shakuni says Yudhishthira enjoys dice but does not know how to play.",
+                            [4],
+                        ),
+                    ),
+                ):
+                    response = retrieval.answer_query(session, question, "English")
+
+                rewrite.assert_called_once()
+                self.assertEqual(dense.call_count, 2)
+                self.assertEqual(response.used_chunk_ids, [4])
+        finally:
+            engine.dispose()
+
+    def test_rewritten_sparse_hit_survives_fusion_and_reranking(self):
+        engine = _memory_engine()
+        question = (
+            "Why does Rama say he cannot refuse the command to go to the forest?"
+        )
+        try:
+            with Session(engine) as session:
+                session.add(
+                    Document(
+                        id="ayodhyakanda",
+                        title="Ramayana Ayodhyakanda",
+                        filename="ram_02_u.htm",
+                        file_type=".htm",
+                        language="unknown",
+                    )
+                )
+                chunks = [
+                    Chunk(
+                        id=chunk_id,
+                        document_id="ayodhyakanda",
+                        chunk_index=chunk_id,
+                        text=(
+                            "pitur vacanam dharmaḥ"
+                            if chunk_id == 14
+                            else f"unrelated saṃskṛta evidence {chunk_id}"
+                        ),
+                        page_start=1,
+                        page_end=1,
+                        language="unknown",
+                    )
+                    for chunk_id in range(1, 16)
+                ]
+                session.add_all(chunks)
+                session.commit()
+
+                def dense_search(queries, top_k, allowed_ids=None):
+                    if queries == [question]:
+                        return [list(range(1, 11))]
+                    return [list(range(11, 16)) for _ in queries]
+
+                def sparse_search(query, top_k, allowed_ids=None):
+                    if query == question:
+                        return list(range(1, 11))
+                    return [11, 12, 13, 14, 15]
+
+                with (
+                    patch.object(
+                        retrieval, "_detect_language", return_value="en"
+                    ),
+                    patch.object(
+                        retrieval,
+                        "rewrite_query_for_sanskrit",
+                        return_value=["pitur vacanam pitur niyogam"],
+                    ) as rewrite,
+                    patch.object(
+                        retrieval,
+                        "search_dense_many",
+                        side_effect=dense_search,
+                    ),
+                    patch.object(
+                        retrieval, "search_sparse", side_effect=sparse_search
+                    ),
+                    patch.object(
+                        retrieval,
+                        "rerank",
+                        side_effect=lambda query, candidates, top_k: [
+                            (int(chunk.id), float(-position))
+                            for position, chunk in enumerate(reversed(candidates))
+                            if chunk.id is not None
+                        ][:top_k],
+                    ),
+                    patch.object(
+                        retrieval,
+                        "generate_answer",
+                        return_value=GeneratedAnswer(
+                            "Rama honors his father's command.", [14]
+                        ),
+                    ) as generate,
+                ):
+                    response = retrieval.answer_query(session, question, "English")
+
+                rewrite.assert_called_once()
+                self.assertIn("chunk_db_id=14", generate.call_args.args[2])
+                self.assertIn(14, response.retrieval.chunk_ids)
+                self.assertEqual(response.used_chunk_ids, [14])
         finally:
             engine.dispose()
 
