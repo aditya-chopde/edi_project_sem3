@@ -97,20 +97,20 @@ const llmModes: { value: LlmMode; label: string }[] = [
 ];
 const suggestions = [
   {
+    prompt: "Why does Rama say he cannot refuse the command to go to the forest?",
+    script: "RAMAYANA",
+  },
+  {
+    prompt: "कर्णाची जन्मदात्री आई कोण होती?",
+    script: "MAHABHARATA",
+  },
+  {
     prompt: "Why did Arjuna ask Krishna to place the chariot between the two armies?",
     script: "MAHABHARATA",
   },
   {
-    prompt: "What does Yajnavalkya tell Maitreyi about wealth and immortality in the Brihadaranyaka Upanishad?",
-    script: "UPANISHAD",
-  },
-  {
-    prompt: "According to Dandin, what constitutes the body of poetry?",
-    script: "CLASSICAL POETRY",
-  },
-  {
-    prompt: "When was the Indus Valley Civilization rediscovered by archaeologists?",
-    script: "INDUS VALLEY",
+    prompt: "लंका जाते समय हनुमान सुरसा को कैसे पार करते हैं?",
+    script: "RAMAYANA",
   },
 ];
 

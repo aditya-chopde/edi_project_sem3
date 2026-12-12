@@ -204,8 +204,33 @@
 }
 
 .itihasa-history-list {
-  overflow: auto;
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
   margin-top: 8px;
+  overscroll-behavior: contain;
+  scrollbar-color: #465846 transparent;
+  scrollbar-width: thin;
+}
+
+.itihasa-history-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.itihasa-history-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.itihasa-history-list::-webkit-scrollbar-thumb {
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: #465846;
+  background-clip: padding-box;
+}
+
+.itihasa-history-list::-webkit-scrollbar-thumb:hover {
+  background: #647664;
+  background-clip: padding-box;
 }
 
 .itihasa-history-row {
@@ -2136,6 +2161,20 @@
 
 .dark .itihasa-thread {
   scrollbar-color: #2a3a2d transparent;
+}
+
+.dark .itihasa-history-list {
+  scrollbar-color: #344638 transparent;
+}
+
+.dark .itihasa-history-list::-webkit-scrollbar-thumb {
+  background: #344638;
+  background-clip: padding-box;
+}
+
+.dark .itihasa-history-list::-webkit-scrollbar-thumb:hover {
+  background: #506b54;
+  background-clip: padding-box;
 }
 
 .dark .itihasa-empty-state > p,

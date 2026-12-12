@@ -45,7 +45,7 @@ _NO_EVIDENCE = {
 # FUSED_TOP_K (10) candidates out of 316k chunks, which caps recall.
 _DEFAULT_RERANK_POOL = 15
 # Extra pool slots that are reserved (NOT forced into the final answer context).
-_REWRITE_RESERVED = 3
+_REWRITE_RESERVED = 6
 _PRIOR_RESERVED = 4
 _EXACT_ID_MAX = 3
 # Weight of the first-stage (RRF) rank when blending with the cross-encoder rank.
@@ -264,8 +264,24 @@ def _source_scope_document_ids(session: Session, question: str) -> set[str] | No
     has_sita = _name_hit(tokens, ("sita", "सीता"))
     has_surasa = _name_hit(tokens, ("surasa", "सुरसा"))
     has_lakshmana = _name_hit(tokens, ("lakshman", "laksman", "लक्ष्मण"))
+    has_ravana = _name_hit(tokens, ("ravana", "rāvaṇa", "रावण"))
+    has_vali = _name_hit(tokens, ("vali", "vāli", "वालि", "वाली"))
+    has_bharata = _name_hit(tokens, ("bharata", "भरत"))
+    has_dasharatha = _name_hit(
+        tokens, ("dasharatha", "daśaratha", "दशरथ")
+    )
+    has_kaikeyi = _name_hit(tokens, ("kaikeyi", "kaikeyī", "कैकेयी"))
+    has_vibhishana = _name_hit(
+        tokens, ("vibhishana", "vibhīṣaṇa", "विभीषण")
+    )
+    has_jatayu = _name_hit(tokens, ("jatayu", "jaṭāyu", "जटायु"))
+    has_angada = _name_hit(tokens, ("angada", "aṅgada", "अंगद"))
     has_ramayana_character = any(
-        (has_hanuman, has_sugriva, has_sita, has_surasa, has_lakshmana)
+        (
+            has_hanuman, has_sugriva, has_sita, has_surasa, has_lakshmana,
+            has_ravana, has_vali, has_bharata, has_dasharatha, has_kaikeyi,
+            has_vibhishana, has_jatayu, has_angada,
+        )
     )
     has_ayodhya_topic = has_rama and bool(
         tokens.intersection(
@@ -325,7 +341,7 @@ def _source_scope_document_ids(session: Session, question: str) -> set[str] | No
     ramayana_wanted = (
         _contains_alias(normalized, _RAMAYANA_ALIASES)
         or has_ramayana_character
-        or (has_rama and (has_ayodhya or has_ayodhya_topic))
+        or has_rama
     )
 
     # Within the Mahabharata family the original priority is kept (Gita first).
@@ -865,14 +881,13 @@ def answer_query(
     sparse_ids = list(
         dict.fromkeys(chunk_id for hits in sparse_lists for chunk_id in hits)
     )
-    shared_hits = set(dense_ids).intersection(sparse_ids)
-    should_check_sanskrit_source = (
-        input_language != "Sanskrit"
-        and (source_document_ids is not None or len(shared_hits) < 2)
-    )
-    if should_check_sanskrit_source and _has_sanskrit_source_text(
-        session, source_document_ids
-    ):
+    # Run a source-language pass for every non-Sanskrit question when the
+    # indexed corpus contains Sanskrit. This must not depend on a work scope or
+    # on first-pass overlap: either can miss relevant cross-language passages
+    # in otherwise unscoped documents.
+    should_check_sanskrit_source = input_language != "Sanskrit"
+    additional_queries: list[str] = []
+    if should_check_sanskrit_source and _has_sanskrit_source_text(session, None):
         rewrite_started_at = perf_counter()
         try:
             rewritten_queries = rewrite_query_for_sanskrit(
@@ -933,16 +948,16 @@ def answer_query(
     direct_sparse_lists = sparse_lists[:direct_query_count]
     rewritten_dense_lists = dense_lists[direct_query_count:]
     rewritten_sparse_lists = sparse_lists[direct_query_count:]
-    rewritten_candidate_lists = (
-        rewritten_sparse_lists
-        if any(rewritten_sparse_lists)
-        else rewritten_dense_lists
-    )
     ranked_lists = [
         _merge_ranked_lists(direct_dense_lists),
         _merge_ranked_lists(direct_sparse_lists),
     ]
-    rewritten_candidate_ids = _merge_ranked_lists(rewritten_candidate_lists)
+    # Keep candidates found by either source-language search path. Sparse hits
+    # are useful for exact Sanskrit phrases, while dense hits often bridge
+    # spelling and inflection variants.
+    rewritten_candidate_ids = _merge_ranked_lists(
+        [*rewritten_dense_lists, *rewritten_sparse_lists]
+    )
     if rewritten_candidate_ids:
         ranked_lists.extend(
             [
@@ -1012,6 +1027,8 @@ def answer_query(
     # ------------------------------------------------------------------
     rerank_started_at = perf_counter()
     rerank_query = _rerank_query_for(question, contextual_query)
+    if additional_queries:
+        rerank_query = f"{rerank_query}\n{' '.join(additional_queries)}"
     reranked_all: list[tuple[int, float]] = []
     if fused_chunks:
         try:
