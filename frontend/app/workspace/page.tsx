@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   ArrowUp,
   BookOpen,
@@ -7,12 +9,14 @@ import {
   Check,
   ChevronDown,
   CircleHelp,
+  Clock,
   Copy,
   FileText,
   FlaskConical,
   Globe2,
   Library,
   LoaderCircle,
+  LogOut,
   Menu,
   MessageSquarePlus,
   MoreHorizontal,
@@ -33,11 +37,16 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatMarkdown } from "@/components/chat-markdown";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import {
   api,
+  ApiError,
+  setAccessToken,
   type ApiDocument,
   type ApiHealth,
+  type LlmMode,
+  type QueryHistoryTurn,
   type QueryResponse,
   supportedDocumentExtensions,
 } from "@/lib/api";
@@ -52,8 +61,9 @@ import type {
 
 type WorkspaceView = "chat" | "archive" | "research" | "settings";
 
-const STORAGE_KEY = "itihasa-ai-conversations-v1";
+const LLM_MODE_STORAGE_KEY = "itihasa-ai-llm-mode-v1";
 const responseLanguages: ResponseLanguage[] = [
+  "Auto",
   "English",
   "Hindi",
   "Marathi",
@@ -61,11 +71,46 @@ const responseLanguages: ResponseLanguage[] = [
   "Sanskrit",
 ];
 const retrievalModes: RetrievalMode[] = ["Hybrid"];
+const queryHistory = (messages: ChatMessage[]): QueryHistoryTurn[] =>
+  messages
+    .filter((message) => message.status === "completed" && message.content.trim())
+    .slice(-6)
+    .map((message) => ({
+      role: message.role,
+      content: message.content.slice(0, 2000),
+      ...(message.role === "assistant"
+        ? {
+            source_chunk_ids: message.sources
+              .slice(0, 8)
+              .flatMap((source) => {
+                const match = /^chunk-(\d+)$/.exec(source.id);
+                return match ? [Number(match[1])] : [];
+              }),
+          }
+        : {}),
+    }));
+const llmModes: { value: LlmMode; label: string }[] = [
+  { value: "gemini", label: "Gemini only" },
+  { value: "ollama", label: "Ollama only" },
+  { value: "ollama_fallback", label: "Ollama, then Gemini fallback" },
+];
 const suggestions = [
-  { prompt: "How do Sanskrit texts describe the purpose of learning?", script: "SANSKRIT · ENGLISH" },
-  { prompt: "Find Persian records about trade in the Deccan.", script: "PERSIAN RECORDS" },
-  { prompt: "मराठी ऐतिहासिक कागदपत्रांमधून काय समजते?", script: "मराठी" },
-  { prompt: "What can Modi-script records tell us about daily life?", script: "MODI · OLD MARATHI" },
+  {
+    prompt: "Why does Rama say he cannot refuse the command to go to the forest?",
+    script: "RAMAYANA",
+  },
+  {
+    prompt: "कर्णाची जन्मदात्री आई कोण होती?",
+    script: "MAHABHARATA",
+  },
+  {
+    prompt: "Why did Arjuna ask Krishna to place the chariot between the two armies?",
+    script: "MAHABHARATA",
+  },
+  {
+    prompt: "लंका जाते समय हनुमान सुरसा को कैसे पार करते हैं?",
+    script: "RAMAYANA",
+  },
 ];
 
 function makeId() {
@@ -79,6 +124,16 @@ function conversationTitle(question: string) {
 
 function apiErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "The request could not be completed.";
+}
+
+function isLlmMode(value: string): value is LlmMode {
+  return llmModes.some((mode) => mode.value === value);
+}
+
+function isAnswerLanguage(
+  value: string,
+): value is Exclude<ResponseLanguage, "Auto"> {
+  return value !== "Auto" && responseLanguages.includes(value as ResponseLanguage);
 }
 
 function waitForDelay(milliseconds: number, signal: AbortSignal): Promise<void> {
@@ -106,12 +161,24 @@ function formatTime(timestamp: number) {
   }).format(timestamp);
 }
 
+function formatDuration(ms: number) {
+  const safeMs = Math.max(0, ms);
+  if (safeMs < 1000) return `${Math.round(safeMs)}ms`;
+  if (safeMs < 60_000) {
+    const seconds = safeMs / 1000;
+    return `${seconds < 10 ? seconds.toFixed(2) : seconds.toFixed(1)}s`;
+  }
+  const minutes = Math.floor(safeMs / 60_000);
+  const remainingSeconds = (safeMs % 60_000) / 1000;
+  return `${minutes}m ${remainingSeconds.toFixed(1)}s`;
+}
+
 function Logo() {
   return (
-    <div className="itihasa-logo">
-      <span className="itihasa-logo-mark"><BookOpen size={18} /></span>
-      <span>Itihasa <em>AI</em></span>
-    </div>
+    <Link href="/" className="itihasa-logo" title="Back to Itihasa AI home">
+      <span className="itihasa-logo-mark"><BookOpen size={17} /></span>
+      <span>ITIHASA <em>AI</em></span>
+    </Link>
   );
 }
 
@@ -321,8 +388,11 @@ function SourceCard({
           <small>{source.languageScript} <span>·</span> {source.pageSection}</small>
         </span>
         {source.relevanceScore !== undefined && (
-          <span className="itihasa-source-score">
-            {source.relevanceScore.toFixed(2)} <small>reranker score</small>
+          <span
+            className="itihasa-source-score"
+            title="Raw reranker ranking score; this is not answer confidence."
+          >
+            {source.relevanceScore.toPrecision(3)} <small>ranking score</small>
           </span>
         )}
         <ChevronDown size={16} className="itihasa-source-chevron" />
@@ -400,6 +470,25 @@ function MessageItem({
   onFeedback: (value: "up" | "down") => void;
   onCitation: (messageId: string, sourceId: string) => void;
 }) {
+  const isInFlight =
+    message.role === "assistant" &&
+    (message.status === "pending" ||
+      message.status === "uploading" ||
+      message.status === "indexing" ||
+      message.status === "querying");
+  const [liveElapsedMs, setLiveElapsedMs] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!isInFlight) {
+      setLiveElapsedMs(null);
+      return;
+    }
+    const tick = () => setLiveElapsedMs(Math.max(0, Date.now() - message.timestamp));
+    tick();
+    const interval = window.setInterval(tick, 100);
+    return () => window.clearInterval(interval);
+  }, [isInFlight, message.timestamp]);
+
   if (message.role === "user") {
     return (
       <article className="itihasa-user-message">
@@ -419,12 +508,30 @@ function MessageItem({
     );
   }
 
+  const displayDurationMs =
+    typeof message.responseTimeMs === "number"
+      ? message.responseTimeMs
+      : liveElapsedMs;
+
   return (
     <article className="itihasa-assistant-message">
       <div className="itihasa-assistant-heading">
         <span className="itihasa-assistant-avatar"><Sparkles size={15} /></span>
         <strong>Itihasa AI</strong>
-        <span className="itihasa-answer-language">Answer in {message.language}</span>
+        <span className="itihasa-answer-language">
+          {message.language === "Auto"
+            ? "Answer language follows question"
+            : `Answer in ${message.language}`}
+        </span>
+        {typeof displayDurationMs === "number" && (
+          <span
+            className={`itihasa-response-time ${isInFlight ? "is-live" : ""}`}
+            title="Time from question asked to response received"
+          >
+            <Clock size={11} />
+            {formatDuration(displayDurationMs)}
+          </span>
+        )}
         {message.status !== "completed" &&
           message.status !== "failed" &&
           message.status !== "stopped" && (
@@ -508,7 +615,11 @@ function LanguageSelect({
         onChange={(event) => onChange(event.target.value as ResponseLanguage)}
         value={language}
       >
-        {responseLanguages.map((item) => <option key={item}>{item}</option>)}
+        {responseLanguages.map((item) => (
+          <option key={item} value={item}>
+            {item === "Auto" ? "Match question" : item}
+          </option>
+        ))}
       </select>
       <ChevronDown size={14} />
     </label>
@@ -623,43 +734,7 @@ function ChatComposer({
         />
         <div className="itihasa-composer-toolbar">
           <div className="itihasa-composer-tools">
-            <label className="itihasa-attach-button" title="Attach a document">
-              <Paperclip size={16} />
-              <span>Attach</span>
-              <input
-                accept={supportedDocumentExtensions.join(",")}
-                aria-label="Upload a document with your question"
-                onChange={(event) => {
-                  const file = event.target.files?.[0];
-                  if (file) {
-                    const extension = `.${file.name.split(".").pop()?.toLowerCase() ?? ""}`;
-                    if (!supportedDocumentExtensions.includes(extension as (typeof supportedDocumentExtensions)[number])) {
-                      onNotify("This document type is not supported by the API.", "error");
-                      onFileSelect(null);
-                      setAttachment(null);
-                    } else {
-                      setAttachment({ name: file.name, size: file.size, type: file.type });
-                      onFileSelect(file);
-                    }
-                  }
-                  event.target.value = "";
-                }}
-                type="file"
-              />
-            </label>
-            <span className="itihasa-toolbar-separator" />
             <LanguageSelect language={language} onChange={setLanguage} />
-            <label className="itihasa-mode-select">
-              <Network size={14} />
-              <select
-                aria-label="Retrieval mode"
-                onChange={(event) => setMode(event.target.value as RetrievalMode)}
-                value={mode}
-              >
-                <option value="Hybrid">Hybrid (dense + keyword)</option>
-              </select>
-              <ChevronDown size={13} />
-            </label>
           </div>
           {isGenerating ? (
             <Button className="itihasa-stop-button" onClick={onStop}>
@@ -839,33 +914,67 @@ function ResearchView({
   );
 }
 
-function SettingsView({ onClear }: { onClear: () => void }) {
+function SettingsView({
+  llmMode,
+  onClear,
+  onLlmModeChange,
+}: {
+  llmMode: LlmMode;
+  onClear: () => void;
+  onLlmModeChange: (mode: LlmMode) => void;
+}) {
   return (
     <section className="itihasa-secondary-view">
       <span className="itihasa-eyebrow">SETTINGS</span>
       <h1>Your workspace.</h1>
       <p className="itihasa-secondary-intro">Conversation history and saved-chat preferences are stored locally in this browser.</p>
       <div className="itihasa-settings-card">
-        <div><strong>Clear local chat history</strong><p>Remove all conversations saved in this browser. This cannot be undone.</p></div>
+        <div><strong>Appearance</strong><p>Switch smoothly between light parchment and dark slate themes.</p></div>
+        <ThemeToggle showLabel />
+      </div>
+      <div className="itihasa-settings-card">
+        <div><strong>Language model</strong><p>Choose Gemini only, Ollama only, or Ollama with Gemini fallback. Gemini requires GEMINI_API_KEY; Ollama requires the local service. This setting applies to answers and Sanskrit query rewriting and is saved in this browser.</p></div>
+        <select
+          aria-label="Language model"
+          className="itihasa-settings-select"
+          onChange={(event) => {
+            const value = event.target.value;
+            if (isLlmMode(value)) onLlmModeChange(value);
+          }}
+          value={llmMode}
+        >
+          {llmModes.map((mode) => (
+            <option key={mode.value} value={mode.value}>{mode.label}</option>
+          ))}
+        </select>
+      </div>
+      <div className="itihasa-settings-card">
+        <div><strong>Clear account chat history</strong><p>Remove all conversations saved to your account. This cannot be undone.</p></div>
         <Button className="itihasa-clear-button" onClick={onClear}>Clear history</Button>
       </div>
-      <div className="itihasa-honesty-card"><CircleHelp size={18} /><p>Documents attached to a question are uploaded to the backend and indexed before that question is searched. Chat history remains local to this browser.</p></div>
+      <div className="itihasa-honesty-card"><CircleHelp size={18} /><p>Documents attached to a question are uploaded to the backend and indexed before that question is searched. Your chat history is saved to your account in the local database.</p></div>
     </section>
   );
 }
 
 export default function WorkspacePage() {
+  const router = useRouter();
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [view, setView] = useState<WorkspaceView>("chat");
-  const [language, setLanguage] = useState<ResponseLanguage>("English");
+  const [language, setLanguage] = useState<ResponseLanguage>("Auto");
+  const [llmMode, setLlmMode] = useState<LlmMode>("ollama_fallback");
+  const [llmModeLoaded, setLlmModeLoaded] = useState(false);
   const [mode, setMode] = useState<RetrievalMode>("Hybrid");
   const [query, setQuery] = useState("");
   const [attachment, setAttachment] = useState<ChatAttachment | null>(null);
   const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [toast, setToast] = useState<{ message: string; type: "success" | "error" } | null>(null);
-  const [loaded, setLoaded] = useState(false);
+  const [chatStorageReady, setChatStorageReady] = useState(false);
+  const [authUser, setAuthUser] = useState<{ id: string; username: string } | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authLoadAttempt, setAuthLoadAttempt] = useState(0);
   const [documents, setDocuments] = useState<ApiDocument[]>([]);
   const [documentsLoading, setDocumentsLoading] = useState(true);
   const [documentsError, setDocumentsError] = useState<string | null>(null);
@@ -878,65 +987,123 @@ export default function WorkspacePage() {
     messageId: string;
     controller: AbortController;
   } | null>(null);
+  const savedChatSnapshots = useRef(new Map<string, string>());
+  const chatSaveQueue = useRef<Promise<void>>(Promise.resolve());
+  const chatSyncTimer = useRef<number | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const user = await api.auth.me(controller.signal);
+        const storedChats = await api.chats.list(controller.signal);
+        if (controller.signal.aborted) return;
+        const restoredChats = storedChats.map((conversation) => ({
+          ...conversation,
+          messages: conversation.messages.map((message) =>
+            ["pending", "uploading", "indexing", "querying"].includes(message.status)
+              ? {
+                  ...message,
+                  status: "failed" as const,
+                  progressDetail: undefined,
+                  errorDetails: message.errorDetails ?? "This response was interrupted.",
+                }
+              : message,
+          ),
+        }));
+        savedChatSnapshots.current = new Map(
+          restoredChats.map((chat) => [chat.id, JSON.stringify(chat)]),
+        );
+        setAuthUser(user);
+        setConversations(restoredChats);
+        setAuthError(null);
+        setChatStorageReady(true);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (error instanceof ApiError && error.status === 401) {
+          setAccessToken(null);
+          router.replace("/auth/sign-in");
+          return;
+        }
+        setAuthError(apiErrorMessage(error));
+      }
+    })();
+    return () => controller.abort();
+  }, [authLoadAttempt, router]);
+
+  useEffect(() => {
+    if (!chatStorageReady) return;
+    const snapshot = conversations;
+    chatSyncTimer.current = window.setTimeout(() => {
+      chatSyncTimer.current = null;
+      const currentSnapshots = new Map(
+        snapshot.map((conversation) => [conversation.id, JSON.stringify(conversation)]),
+      );
+      const deletedIds = [...savedChatSnapshots.current.keys()].filter(
+        (id) => !currentSnapshots.has(id),
+      );
+      const changedConversations = snapshot.filter(
+        (conversation) =>
+          savedChatSnapshots.current.get(conversation.id) !==
+          currentSnapshots.get(conversation.id),
+      );
+      chatSaveQueue.current = chatSaveQueue.current
+        .catch(() => undefined)
+        .then(async () => {
+          for (const id of deletedIds) {
+            await api.chats.delete(id);
+            savedChatSnapshots.current.delete(id);
+          }
+          for (const conversation of changedConversations) {
+            await api.chats.save(conversation);
+            savedChatSnapshots.current.set(
+              conversation.id,
+              currentSnapshots.get(conversation.id) ?? "",
+            );
+          }
+        })
+        .catch((error: unknown) => {
+          console.error("Could not sync conversations to the account.", error);
+          setToast({
+            message: `Chat changes could not be saved: ${apiErrorMessage(error)}`,
+            type: "error",
+          });
+        });
+    }, 350);
+    return () => {
+      if (chatSyncTimer.current !== null) {
+        window.clearTimeout(chatSyncTimer.current);
+        chatSyncTimer.current = null;
+      }
+    };
+  }, [chatStorageReady, conversations]);
 
   useEffect(() => {
     try {
-      const stored = window.localStorage.getItem(STORAGE_KEY);
-      if (stored) {
-        const parsed: unknown = JSON.parse(stored);
-        if (Array.isArray(parsed)) {
-          const containsDemoSources = parsed.some(
-            (conversation) =>
-              typeof conversation === "object" &&
-              conversation !== null &&
-              "messages" in conversation &&
-              Array.isArray(conversation.messages) &&
-              conversation.messages.some(
-                (message: unknown) =>
-                  typeof message === "object" &&
-                  message !== null &&
-                  "sources" in message &&
-                  Array.isArray(message.sources) &&
-                  message.sources.some(
-                    (source: unknown) =>
-                      typeof source === "object" &&
-                      source !== null &&
-                      "isIllustrative" in source &&
-                      source.isIllustrative === true,
-                  ),
-              ),
-          );
-          if (containsDemoSources) {
-            window.localStorage.removeItem(STORAGE_KEY);
-            setToast({
-              message: "Old demonstration chats were cleared; new answers use live sources.",
-              type: "success",
-            });
-          } else {
-            setConversations(parsed as Conversation[]);
-          }
-        } else {
-          console.error("Stored chat history has an invalid format.");
-          setToast({ message: "Saved chat history could not be read.", type: "error" });
-        }
+      const stored = window.localStorage.getItem(LLM_MODE_STORAGE_KEY);
+      if (stored && isLlmMode(stored)) {
+        setLlmMode(stored);
+      } else if (stored) {
+        console.error("Stored LLM mode has an invalid value.");
+        window.localStorage.removeItem(LLM_MODE_STORAGE_KEY);
       }
     } catch (error) {
-      console.error("Could not read saved chat history.", error);
-      setToast({ message: "Saved chat history could not be read.", type: "error" });
+      console.error("Could not read the saved LLM mode.", error);
+      setToast({ message: "The saved language model setting could not be read.", type: "error" });
     } finally {
-      setLoaded(true);
+      setLlmModeLoaded(true);
     }
   }, []);
 
   useEffect(() => {
-    if (!loaded) return;
+    if (!llmModeLoaded) return;
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(conversations));
+      window.localStorage.setItem(LLM_MODE_STORAGE_KEY, llmMode);
     } catch (error) {
-      console.error("Could not save chat history.", error);
-      setToast({ message: "Chat history could not be saved in this browser.", type: "error" });
+      console.error("Could not save the selected LLM mode.", error);
+      setToast({ message: "The language model setting could not be saved in this browser.", type: "error" });
     }
-  }, [conversations, loaded]);
+  }, [llmMode, llmModeLoaded]);
 
   useEffect(() => {
     return () => activeGeneration.current?.controller.abort();
@@ -1009,10 +1176,12 @@ export default function WorkspacePage() {
       question: string,
       answerLanguage: ResponseLanguage,
       file?: File,
+      history: QueryHistoryTurn[] = [],
     ) => {
       const controller = new AbortController();
       activeGeneration.current?.controller.abort();
       activeGeneration.current = { conversationId, messageId, controller };
+      const startedAt = performance.now();
       let uploadedDocument: ApiDocument | undefined;
       try {
         if (file) {
@@ -1022,7 +1191,7 @@ export default function WorkspacePage() {
             progressDetail: `Uploading ${file.name}…`,
           }));
           const uploaded = await api.uploadDocument(file, {
-            language: answerLanguage,
+            language: answerLanguage === "Auto" ? undefined : answerLanguage,
             signal: controller.signal,
           });
           uploadedDocument = uploaded;
@@ -1064,7 +1233,14 @@ export default function WorkspacePage() {
           progressDetail: "Searching indexed sources…",
         }));
         const result: QueryResponse = await api.query(
-          { question, answer_language: answerLanguage },
+          {
+            question,
+            ...(history.length > 0 ? { history } : {}),
+            ...(answerLanguage === "Auto"
+              ? {}
+              : { answer_language: answerLanguage }),
+            llm_mode: llmMode,
+          },
           controller.signal,
         );
         const rerankScores = new Map(
@@ -1090,10 +1266,16 @@ export default function WorkspacePage() {
         updateMessage(conversationId, messageId, (message) => ({
           ...message,
           content: result.answer,
+          language: isAnswerLanguage(result.answer_language)
+            ? result.answer_language
+            : answerLanguage === "Auto"
+              ? "English"
+              : answerLanguage,
           sources,
           status: "completed",
           errorDetails: undefined,
           progressDetail: undefined,
+          responseTimeMs: Math.round(performance.now() - startedAt),
         }));
       } catch (error) {
         if (!controller.signal.aborted) {
@@ -1102,6 +1284,7 @@ export default function WorkspacePage() {
             status: "failed",
             errorDetails: apiErrorMessage(error),
             progressDetail: undefined,
+            responseTimeMs: Math.round(performance.now() - startedAt),
           }));
         }
       } finally {
@@ -1110,14 +1293,15 @@ export default function WorkspacePage() {
         }
       }
     },
-    [documents, updateMessage],
+    [documents, llmMode, updateMessage],
   );
 
-  const sendMessage = useCallback(() => {
-    const text = query.trim();
+  const sendMessage = useCallback((submittedQuestion?: string) => {
+    const text = (submittedQuestion ?? query).trim();
     if (!text || activeGeneration.current) return;
     const now = Date.now();
     const conversationId = selectedId ?? makeId();
+    const history = queryHistory(selectedConversation?.messages ?? []);
     const userMessage: ChatMessage = {
       id: makeId(),
       conversationId,
@@ -1167,8 +1351,23 @@ export default function WorkspacePage() {
     setAttachment(null);
     setAttachmentFile(null);
     shouldPinToBottom.current = true;
-    void executeQuery(conversationId, assistantId, text, language, attachmentFile ?? undefined);
-  }, [attachment, attachmentFile, executeQuery, language, query, selectedId]);
+    void executeQuery(
+      conversationId,
+      assistantId,
+      text,
+      language,
+      attachmentFile ?? undefined,
+      history,
+    );
+  }, [
+    attachment,
+    attachmentFile,
+    executeQuery,
+    language,
+    query,
+    selectedConversation,
+    selectedId,
+  ]);
 
   const stopGeneration = () => {
     const active = activeGeneration.current;
@@ -1177,6 +1376,7 @@ export default function WorkspacePage() {
     updateMessage(active.conversationId, active.messageId, (message) => ({
       ...message,
       status: "stopped",
+      responseTimeMs: Math.max(0, Date.now() - message.timestamp),
     }));
     activeGeneration.current = null;
     showToast("Stopped waiting for the response. Uploaded documents may continue indexing.");
@@ -1237,11 +1437,65 @@ export default function WorkspacePage() {
       showToast("There are no conversations to clear.");
       return;
     }
-    if (!window.confirm("Delete all conversations saved in this browser?")) return;
+    if (!window.confirm("Delete all conversations saved to your account?")) return;
     if (activeGeneration.current) stopGeneration();
-    setConversations([]);
-    setSelectedId(null);
-    showToast("Local chat history cleared.");
+    if (chatSyncTimer.current !== null) {
+      window.clearTimeout(chatSyncTimer.current);
+      chatSyncTimer.current = null;
+    }
+    const clearRequest = chatSaveQueue.current
+      .catch(() => undefined)
+      .then(() => api.chats.clear());
+    chatSaveQueue.current = clearRequest.then(
+      () => undefined,
+      () => undefined,
+    );
+    void clearRequest
+      .then(() => {
+        savedChatSnapshots.current.clear();
+        setConversations([]);
+        setSelectedId(null);
+        showToast("Account chat history cleared.");
+      })
+      .catch((error: unknown) => {
+        showToast(`Could not clear chat history: ${apiErrorMessage(error)}`, "error");
+      });
+  };
+
+  const signOut = async () => {
+    if (activeGeneration.current) stopGeneration();
+    setChatStorageReady(false);
+    if (chatSyncTimer.current !== null) {
+      window.clearTimeout(chatSyncTimer.current);
+      chatSyncTimer.current = null;
+    }
+    try {
+      const signOutRequest = chatSaveQueue.current
+        .catch(() => undefined)
+        .then(async () => {
+          try {
+            for (const conversation of conversations) {
+              await api.chats.save(conversation);
+            }
+          } finally {
+            await api.auth.logout();
+          }
+        });
+      chatSaveQueue.current = signOutRequest.then(
+        () => undefined,
+        () => undefined,
+      );
+      await signOutRequest;
+    } catch (error) {
+      console.error("Could not complete sign-out cleanly.", error);
+    } finally {
+      setAccessToken(null);
+      savedChatSnapshots.current.clear();
+      setAuthUser(null);
+      setConversations([]);
+      setSelectedId(null);
+      router.replace("/auth/sign-in");
+    }
   };
 
   const copyText = async (text: string) => {
@@ -1268,9 +1522,8 @@ export default function WorkspacePage() {
     const messageIndex = selectedConversation?.messages.findIndex(
       (item) => item.id === message.id,
     ) ?? -1;
-    const previousUserMessage = selectedConversation?.messages
-      .slice(0, messageIndex)
-      .findLast((item) => item.role === "user");
+    const previousMessages = selectedConversation?.messages.slice(0, messageIndex) ?? [];
+    const previousUserMessage = previousMessages.findLast((item) => item.role === "user");
     if (!previousUserMessage) {
       showToast("The original question could not be found.", "error");
       return;
@@ -1280,7 +1533,9 @@ export default function WorkspacePage() {
       content: "",
       status: "querying",
       sources: [],
+      timestamp: Date.now(),
       errorDetails: undefined,
+      responseTimeMs: undefined,
     }));
     shouldPinToBottom.current = true;
     void executeQuery(
@@ -1288,6 +1543,10 @@ export default function WorkspacePage() {
       message.id,
       previousUserMessage.content,
       message.language,
+      undefined,
+      queryHistory(
+        previousMessages.slice(0, previousMessages.lastIndexOf(previousUserMessage)),
+      ),
     );
   };
 
@@ -1341,6 +1600,35 @@ export default function WorkspacePage() {
 
   const lastAssistantId = [...messages].reverse().find((message) => message.role === "assistant")?.id;
 
+  if (!chatStorageReady) {
+    return (
+      <main className="workspace-auth-state">
+        <section>
+          <div className="eyebrow accent-label">YOUR RESEARCH WORKSPACE</div>
+          <h1>{authError ? "Could not load your account." : "Opening your workspace…"}</h1>
+          {authError ? (
+            <>
+              <p>{authError}</p>
+              <button
+                className="auth-submit"
+                onClick={() => {
+                  setAuthError(null);
+                  setAuthLoadAttempt((attempt) => attempt + 1);
+                }}
+                type="button"
+              >
+                Try again
+              </button>
+              <Link href="/auth/sign-in">Return to sign in</Link>
+            </>
+          ) : (
+            <p>Checking your account and loading your saved conversations.</p>
+          )}
+        </section>
+      </main>
+    );
+  }
+
   return (
     <div className="itihasa-app-shell">
       <Sidebar
@@ -1368,10 +1656,18 @@ export default function WorkspacePage() {
           {view === "chat" ? (
             <div className="itihasa-header-actions">
               <LanguageSelect language={language} onChange={setLanguage} />
+              <span className="itihasa-account-name">{authUser?.username}</span>
+              <IconButton label="Sign out" onClick={() => void signOut()}><LogOut size={17} /></IconButton>
+              <ThemeToggle />
               <IconButton label="Start a new chat" onClick={newChat}><MessageSquarePlus size={17} /></IconButton>
             </div>
           ) : (
-            <IconButton label="Back to chat" onClick={newChat}><MessageSquarePlus size={17} /></IconButton>
+            <div className="itihasa-header-actions">
+              <span className="itihasa-account-name">{authUser?.username}</span>
+              <IconButton label="Sign out" onClick={() => void signOut()}><LogOut size={17} /></IconButton>
+              <ThemeToggle />
+              <IconButton label="Back to chat" onClick={newChat}><MessageSquarePlus size={17} /></IconButton>
+            </div>
           )}
         </header>
 
@@ -1386,7 +1682,7 @@ export default function WorkspacePage() {
               ref={threadRef}
             >
               {!messages.length ? (
-                <EmptyChat onSuggestion={setQuery} />
+                <EmptyChat onSuggestion={sendMessage} />
               ) : (
                 <div className="itihasa-message-list">
                   {messages.map((message) => (
@@ -1444,7 +1740,11 @@ export default function WorkspacePage() {
             }}
           />
         ) : (
-          <SettingsView onClear={clearHistory} />
+          <SettingsView
+            llmMode={llmMode}
+            onClear={clearHistory}
+            onLlmModeChange={setLlmMode}
+          />
         )}
       </main>
       {toast && (

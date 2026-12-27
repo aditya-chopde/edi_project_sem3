@@ -4,6 +4,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import {
+  ArrowDown,
   ArrowRight,
   BookOpen,
   Check,
@@ -120,6 +121,144 @@ const periods = [
     subtitle: "Colonial records and modern historical narratives",
     description:
       "Investigate changing historical perspectives and documentary records.",
+  },
+];
+
+const languageCollections = [
+  {
+    number: "01",
+    native: "संस्कृतम्",
+    title: "Sanskrit",
+    description:
+      "Classical texts, philosophical traditions, and ancient knowledge across epics and commentary.",
+  },
+  {
+    number: "02",
+    native: "मराठी",
+    title: "Marathi",
+    description:
+      "Regional chronicles, historical literature, and cultural records of the Deccan.",
+  },
+  {
+    number: "03",
+    native: "فارسی",
+    title: "Persian",
+    description:
+      "Court histories, manuscripts, administrative records, and archival accounts.",
+  },
+  {
+    number: "04",
+    native: "भारतीय भाषा",
+    title: "Other traditions",
+    description:
+      "Discover connected historical knowledge across scripts and traditions of the subcontinent.",
+  },
+];
+
+const experienceItems = [
+  {
+    number: "01",
+    title: "Cross-lingual discovery",
+    description:
+      "Search historical knowledge across different languages and scripts. Discover related passages even when sources use different linguistic traditions.",
+    icon: Search,
+  },
+  {
+    number: "02",
+    title: "Evidence-based answers",
+    description:
+      "Explore answers grounded in historical documents. Trace interpretations directly back to the original retrieved passages.",
+    icon: FileText,
+  },
+  {
+    number: "03",
+    title: "Connect historical ideas",
+    description:
+      "Find relationships between people, places, events, and ideas across different periods and literary traditions.",
+    icon: Network,
+  },
+  {
+    number: "04",
+    title: "Preserve original context",
+    description:
+      "Explore historical material while keeping its original language, script, and page-level provenance in view.",
+    icon: Languages,
+  },
+  {
+    number: "05",
+    title: "Digital archive",
+    description:
+      "Bring uploaded PDFs, scans, and historical manuscripts together into one searchable hybrid-retrieval environment.",
+    icon: Library,
+  },
+  {
+    number: "06",
+    title: "Transparent research",
+    description:
+      "Inspect the supporting documents, excerpts, and citations behind every historical explanation.",
+    icon: ShieldCheck,
+  },
+];
+
+const workflowSteps = [
+  {
+    number: "01",
+    title: "Discover",
+    description:
+      "Begin with a historical question or upload primary documents into the digital archive.",
+    icon: Feather,
+  },
+  {
+    number: "02",
+    title: "Understand",
+    description:
+      "Search and interpret historical knowledge across supported languages and scripts.",
+    icon: Languages,
+  },
+  {
+    number: "03",
+    title: "Connect",
+    description:
+      "Explore related passages, compare historical accounts, and uncover cross-corpus connections.",
+    icon: Network,
+  },
+  {
+    number: "04",
+    title: "Verify",
+    description:
+      "Return to the supporting source cards and examine the page-level evidence behind your findings.",
+    icon: ShieldCheck,
+  },
+];
+
+const timelineEras = [
+  {
+    number: "01",
+    kicker: "EARLY CIVILIZATIONS AND CLASSICAL TRADITIONS",
+    title: "Ancient India",
+    description:
+      "Explore early knowledge systems, Vedic and epic literature, inscriptions, and philosophical works.",
+  },
+  {
+    number: "02",
+    kicker: "REGIONAL KINGDOMS AND CULTURAL EXCHANGE",
+    title: "Early Medieval India",
+    description:
+      "Study changing political landscapes, regional literature, and evolving scholarly traditions.",
+  },
+  {
+    number: "03",
+    kicker: "EMPIRES, COURTS AND INTELLECTUAL TRADITIONS",
+    title: "Late Medieval India",
+    description:
+      "Discover chronicles, court accounts, and dialogues across linguistic and regional boundaries.",
+  },
+  {
+    number: "04",
+    kicker: "COLONIAL RECORDS AND MODERN HISTORICAL NARRATIVES",
+    title: "Modern India",
+    description:
+      "Investigate changing historical perspectives, archival reports, and documentary records.",
   },
 ];
 

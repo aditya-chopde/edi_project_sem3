@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 
 from sqlalchemy import JSON, Column
 from sqlmodel import Field, Relationship, SQLModel
@@ -46,3 +46,31 @@ class Chunk(SQLModel, table=True):
     )
     section_header: Optional[str] = None
     document: Optional[Document] = Relationship(back_populates="chunks")
+
+
+class User(SQLModel, table=True):
+    id: str = Field(primary_key=True)
+    username: str = Field(index=True, unique=True, max_length=32)
+    password_hash: str
+    created_at: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc), index=True
+    )
+
+
+class AuthToken(SQLModel, table=True):
+    token_hash: str = Field(primary_key=True)
+    user_id: str = Field(foreign_key="user.id", index=True)
+    expires_at: int = Field(index=True)
+
+
+class ChatConversation(SQLModel, table=True):
+    id: str = Field(primary_key=True)
+    user_id: str = Field(foreign_key="user.id", index=True)
+    title: str = Field(max_length=80)
+    pinned: bool = False
+    saved: bool = False
+    timestamp: int = Field(index=True)
+    messages: list[dict[str, Any]] = Field(
+        default_factory=list,
+        sa_column=Column(JSON, nullable=False, default=list),
+    )

@@ -9,7 +9,28 @@ python -m pip install -r requirements.txt
 uvicorn app.main:app --reload
 ```
 
-Set `GEMINI_API_KEY` in `backend/.env` to enable answer generation. Data, uploads,
+The frontend provides **Sign up** and **Sign in** using a username and password. Usernames
+must be 3–32 letters, digits, `.`, `_`, or `-`; passwords must be 8–128 characters. User
+accounts, hashed tokens, and each user's conversations are stored in the active SQLite DB,
+`backend/dataset/itihasa.db`. Chat API routes require a bearer token and prevent access to
+other users' conversations. The frontend keeps the current token in browser `localStorage`;
+logging out revokes it. Previous browser-only chats are not imported automatically.
+
+The authentication feature does not currently restrict document upload/list/delete, query,
+health, or API tester endpoints; those APIs remain public.
+
+Choose the language-model pipeline in the frontend under **Settings → Language model**:
+Gemini only, Ollama only, or Ollama with Gemini fallback. The selection is saved in that
+browser and applies to answers and Sanskrit query rewriting. Gemini modes require
+`GEMINI_API_KEY`; Ollama modes require the local Ollama service. Ollama with Gemini
+fallback is the default and preserves the previous behavior. Set `OLLAMA_BASE_URL`,
+`OLLAMA_MODEL`, and `OLLAMA_TIMEOUT_SECONDS` in `backend/.env` to change Ollama's
+endpoint, model, and request timeout. Requests time out after 30 seconds by default.
+Ollama keeps the model warm for 15 minutes by default
+(`ITIHASA_OLLAMA_KEEP_ALIVE`) and limits each response to 160 generated tokens
+(`ITIHASA_OLLAMA_NUM_PREDICT`) to reduce cold-start and long-answer latency. The reranker
+uses a 512-token input limit by default (`ITIHASA_RERANKER_MAX_LENGTH`). On CPU, generation
+uses eight Ollama threads by default (`ITIHASA_OLLAMA_NUM_THREAD`). Data, uploads,
 processed chunks, indexes, SQLite, and the model cache are stored under
 `backend/dataset/` by default. `ITIHASA_DATASET_DIR` overrides that location.
 Scanned PDFs and image uploads require the Tesseract executable and the language packs
@@ -87,18 +108,25 @@ the identifier attached to each resulting chunk. `book_number`, numeric `parvan`
 Metadata is prepended for dense and sparse indexing while citations retain the original
 extracted chunk text.
 
-For cross-language questions over Sanskrit sources, the API asks Gemini to rewrite the
-question as a compact Sanskrit retrieval query in IAST and, when possible, Devanagari.
-It searches with both the original and rewritten query, fuses up to 30 dense and 30 BM25
-candidates per query with RRF (`k=60`), and reranks the fused candidates against both
-the original and Sanskrit queries, keeping each passage's stronger score. The top five
-original source passages go to Gemini, which may translate them into the selected answer
-language while staying grounded in those passages. If query
-rewriting fails, retrieval falls back to the original question. Optional exact metadata
-filters (`book_number`, `parvan`, `line_id`, and `section_header`) can be included in
-`POST /api/query`. Reranker scores and final context chunk IDs are included in retrieval
-diagnostics. Gemini 429 and temporary 5xx responses are retried up to three attempts
-with short backoff delays.
+Explicit Sanskrit questions use the Sanskrit query rewriter. For English, Hindi, or
+Marathi questions over structured Sanskrit sources, query rewriting is attempted only
+when dense and sparse retrieval have fewer than two shared candidates. This avoids
+adding a serial model call when the original-language query already retrieves matching
+evidence. In fallback mode, unsupported-opening or uncited Ollama answers are retried
+with Gemini when its API key is configured. Concise grounded answers are not retried just
+for being short.
+Dense embeddings for retrieval variants are generated in one batch; dense FAISS search uses
+one batched search and applies metadata/source restrictions inside FAISS. Retrieval results
+are fused with RRF (`k=60`) using the top 10 candidates, then reranked once. The top five
+original source passages go to the selected answer model, which may translate them
+into the selected answer language while staying grounded in those passages. Sparse BM25
+selection uses partial top-k selection rather than sorting the full corpus. When a source
+filter narrows retrieval, BM25 scores only eligible documents instead of the full corpus.
+Optional exact metadata filters (`book_number`, `parvan`, `line_id`, and `section_header`)
+can be included in `POST /api/query`. Reranker scores and final context chunk IDs are
+included in retrieval diagnostics. Logs include query-rewrite, retrieval, reranking,
+generation, and total response timings. Gemini 429 and temporary 5xx responses are retried
+up to three attempts with short backoff delays.
 
 The default dense model remains `intfloat/multilingual-e5-base` to reuse existing local
 FAISS indexes and avoid blocking startup with a full-corpus model migration. Its
@@ -134,7 +162,7 @@ flowchart LR
     Q --> B[One BM25 rebuild per ready batch]
     F --> R[Dense top 30]
     B --> S[BM25 top 30]
-    R --> T[RRF top 25]
+    R --> T[RRF top 10]
     S --> T
     T --> W[Cross-encoder rerank top 5]
 ```

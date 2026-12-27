@@ -8,7 +8,7 @@ from sqlmodel import Session
 
 from app import config
 from app.database import create_db_and_tables, engine
-from app.routers import api_test, documents, query
+from app.routers import api_test, auth, chats, documents, query
 from app.schemas import HealthResponse, HomeResponse
 from app.services.indexes import diagnostics_counts, load_indexes
 from app.services.ingestion_queue import (
@@ -61,6 +61,8 @@ app.add_middleware(
 app.include_router(documents.router)
 app.include_router(query.router)
 app.include_router(api_test.router)
+app.include_router(auth.router)
+app.include_router(chats.router)
 
 
 @app.get("/", response_model=HomeResponse)

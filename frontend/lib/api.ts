@@ -1,3 +1,5 @@
+import type { Conversation } from "@/lib/chat-types";
+
 export type DocumentStatus =
   | "pending"
   | "extracting"
@@ -27,7 +29,17 @@ export type ApiDocument = {
 export type QueryRequest = {
   question: string;
   answer_language?: string;
+  history?: QueryHistoryTurn[];
+  llm_mode?: LlmMode;
 };
+
+export type QueryHistoryTurn = {
+  role: "user" | "assistant";
+  content: string;
+  source_chunk_ids?: number[];
+};
+
+export type LlmMode = "gemini" | "ollama" | "ollama_fallback";
 
 export type QueryCitation = {
   chunk_db_id: number;
@@ -45,6 +57,7 @@ export type RetrievalHit = {
 
 export type QueryResponse = {
   answer: string;
+  answer_language: string;
   citations: QueryCitation[];
   used_chunk_ids: number[];
   retrieval: {
@@ -80,6 +93,15 @@ const ACCESS_TOKEN_KEY = "itihasa_access_token";
 function accessToken(): string | null {
   if (typeof window === "undefined") return null;
   return window.localStorage.getItem(ACCESS_TOKEN_KEY);
+}
+
+export function setAccessToken(token: string | null): void {
+  if (typeof window === "undefined") return;
+  if (token) {
+    window.localStorage.setItem(ACCESS_TOKEN_KEY, token);
+  } else {
+    window.localStorage.removeItem(ACCESS_TOKEN_KEY);
+  }
 }
 
 async function request<T>(
@@ -141,6 +163,60 @@ async function request<T>(
 }
 
 export const api = {
+  auth: {
+    async register(username: string, password: string): Promise<AuthResponse> {
+      const response = await request<AuthResponse>("/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password }),
+      });
+      setAccessToken(response.access_token);
+      return response;
+    },
+
+    async login(username: string, password: string): Promise<AuthResponse> {
+      const response = await request<AuthResponse>("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password }),
+      });
+      setAccessToken(response.access_token);
+      return response;
+    },
+
+    me(signal?: AbortSignal): Promise<AuthUser> {
+      return request("/api/auth/me", { signal });
+    },
+
+    logout(): Promise<void> {
+      return request("/api/auth/logout", { method: "POST" });
+    },
+  },
+
+  chats: {
+    list(signal?: AbortSignal): Promise<Conversation[]> {
+      return request("/api/chats", { signal });
+    },
+
+    save(conversation: Conversation): Promise<Conversation> {
+      return request(`/api/chats/${encodeURIComponent(conversation.id)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(conversation),
+      });
+    },
+
+    delete(conversationId: string): Promise<void> {
+      return request(`/api/chats/${encodeURIComponent(conversationId)}`, {
+        method: "DELETE",
+      });
+    },
+
+    clear(): Promise<void> {
+      return request("/api/chats", { method: "DELETE" });
+    },
+  },
+
   listDocuments(signal?: AbortSignal): Promise<ApiDocument[]> {
     return request("/api/documents", { signal });
   },
@@ -193,6 +269,17 @@ export const api = {
   health(signal?: AbortSignal): Promise<ApiHealth> {
     return request("/health", { signal });
   },
+};
+
+export type AuthUser = {
+  id: string;
+  username: string;
+};
+
+export type AuthResponse = {
+  access_token: string;
+  token_type: "bearer";
+  user: AuthUser;
 };
 
 export const supportedDocumentExtensions = [
