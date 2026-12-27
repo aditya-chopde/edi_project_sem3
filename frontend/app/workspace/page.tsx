@@ -58,7 +58,6 @@ import type {
   ResponseLanguage,
   RetrievalMode,
 } from "@/lib/chat-types";
-import "./chat.css";
 
 type WorkspaceView = "chat" | "archive" | "research" | "settings";
 
